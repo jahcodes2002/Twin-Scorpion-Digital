@@ -9,6 +9,7 @@ import {
   type TemplateInput,
   type TemplateRecord,
 } from '../shared/validation.ts';
+import { getAuthorizedBackendHeaders } from '../services/firestoreService.ts';
 import { Modal } from './Modal.tsx';
 
 interface TemplatesViewProps {
@@ -64,7 +65,7 @@ export function TemplatesView({
     name: '',
     category: 'small_business',
     description: '',
-    thumbnailUrl: '/src/assets/images/template_small_business_1794626293848.jpg',
+    thumbnailUrl: '/images/template_small_business_1794626293848.jpg',
     demoHeadline: '',
     demoSubheadline: '',
     primaryColor: '#D4AF37',
@@ -81,9 +82,10 @@ export function TemplatesView({
     setPreviewBusinessName(bName);
     setPreviewLoading(true);
     try {
+      const headers = await getAuthorizedBackendHeaders();
       const res = await fetch('/api/templates/generate-preview', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           templateName: tpl.name,
           category: tpl.category,
@@ -96,8 +98,19 @@ export function TemplatesView({
           domain: clients.find((c) => c.businessName === bName)?.domain || '',
         }),
       });
-      const json = (await res.json()) as { html?: string };
-      setPreviewHtml(json.html || '');
+      const json = (await res.json()) as { html?: string; message?: string };
+      if (!res.ok) {
+        setPreviewHtml(
+          `<div style="font-family:sans-serif;padding:24px;color:#b91c1c;">${json.message || 'Unable to render preview.'}</div>`
+        );
+      } else {
+        setPreviewHtml(json.html || '');
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to render preview.';
+      setPreviewHtml(
+        `<div style="font-family:sans-serif;padding:24px;color:#b91c1c;">${message}</div>`
+      );
     } finally {
       setPreviewLoading(false);
     }
@@ -143,7 +156,7 @@ export function TemplatesView({
         name: '',
         category: 'small_business',
         description: '',
-        thumbnailUrl: '/src/assets/images/template_small_business_1794626293848.jpg',
+        thumbnailUrl: '/images/template_small_business_1794626293848.jpg',
         demoHeadline: '',
         demoSubheadline: '',
         primaryColor: '#D4AF37',

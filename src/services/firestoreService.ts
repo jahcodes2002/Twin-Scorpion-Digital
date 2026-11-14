@@ -6,15 +6,20 @@ import {
   getDocs,
   increment,
   limit,
-  orderBy,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { BUILT_IN_TEMPLATES } from '../data/builtInTemplates.ts';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
+import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
+import {
+  buildAuthorizedBackendHeaders,
+  requestAdminBackendSession,
+  type AdminBackendSessionResult,
+} from './backendAuth.ts';
 import {
   agencySettingsInputSchema,
   clientInputSchema,
@@ -23,8 +28,10 @@ import {
   subscriptionInputSchema,
   templateInputSchema,
   updateRequestInputSchema,
+  VALID_ID_REGEX,
   type AgencySettingsInput,
   type ClientInput,
+  type ClientRecord,
   type InvoiceInput,
   type ProjectInput,
   type SubscriptionInput,
@@ -32,15 +39,38 @@ import {
   type UpdateRequestInput,
 } from '../shared/validation.ts';
 
+export const BOOTSTRAPPED_ADMIN_EMAIL = 'edegraffenreid10@gmail.com';
+
+export function isBootstrappedAdminEmail(email?: string | null): boolean {
+  return (email || '').trim().toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
+}
+
 function generateId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}_${Date.now().toString(36)}_${rand}`;
 }
 
+function normalizeAuthorizedUids(ownerId: string, authorizedUids?: string[]): string[] {
+  return Array.from(new Set([ownerId, ...(authorizedUids || [])]))
+    .filter((uid) => typeof uid === 'string' && uid.length > 0 && uid.length <= 128)
+    .slice(0, 25);
+}
+
+export async function getAuthorizedBackendHeaders(): Promise<Record<string, string>> {
+  return buildAuthorizedBackendHeaders(auth);
+}
+
+export async function verifyAdminBackendSession(): Promise<AdminBackendSessionResult> {
+  return requestAdminBackendSession({
+    getHeaders: getAuthorizedBackendHeaders,
+  });
+}
+
 async function validateWithBackend<T>(endpoint: string, payload: T): Promise<T> {
+  const headers = await getAuthorizedBackendHeaders();
   const res = await fetch(endpoint, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(payload),
   });
   const body = (await res.json()) as { valid?: boolean; data?: T; message?: string };
@@ -52,6 +82,7 @@ async function validateWithBackend<T>(endpoint: string, payload: T): Promise<T> 
 
 export async function logActivity(params: {
   ownerId: string;
+  authorizedUids?: string[];
   actorEmail: string;
   action: string;
   entityType: 'client' | 'project' | 'template' | 'invoice' | 'subscription' | 'settings' | 'auth';
@@ -63,6 +94,7 @@ export async function logActivity(params: {
   try {
     await setDoc(doc(db, 'activityLogs', id), {
       ownerId: params.ownerId,
+      authorizedUids: normalizeAuthorizedUids(params.ownerId, params.authorizedUids),
       actorEmail: params.actorEmail,
       action: params.action,
       entityType: params.entityType,
@@ -75,6 +107,66 @@ export async function logActivity(params: {
   }
 }
 
+async function commitBatchedAuthorizedUidUpdates(
+  refs: ReturnType<typeof doc>[],
+  authorizedUids: string[]
+): Promise<void> {
+  const CHUNK_SIZE = 400;
+  for (let i = 0; i < refs.length; i += CHUNK_SIZE) {
+    const batch = writeBatch(db);
+    for (const ref of refs.slice(i, i + CHUNK_SIZE)) {
+      batch.update(ref, {
+        authorizedUids,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  }
+}
+
+export async function syncAuthorizedUidsToAgencyDocs(authorizedUids: string[]): Promise<void> {
+  const cleanUids = Array.from(new Set(authorizedUids)).slice(0, 25);
+  const refsToUpdate: ReturnType<typeof doc>[] = [];
+
+  const settingsRef = doc(db, 'agencySettings', 'default');
+  const settingsSnap = await getDoc(settingsRef);
+  if (settingsSnap.exists()) {
+    refsToUpdate.push(settingsRef);
+  }
+
+  const collections = ['clients', 'templates', 'projects', 'invoices', 'subscriptions'] as const;
+  for (const colName of collections) {
+    const snap = await getDocs(collection(db, colName));
+    for (const d of snap.docs) {
+      const existing = d.data().authorizedUids as string[] | undefined;
+      const same =
+        Array.isArray(existing) &&
+        existing.length === cleanUids.length &&
+        cleanUids.every((u, idx) => existing[idx] === u);
+      if (!same) {
+        refsToUpdate.push(d.ref);
+      }
+      if (colName === 'subscriptions') {
+        const reqSnap = await getDocs(collection(db, 'subscriptions', d.id, 'updateRequests'));
+        for (const reqDoc of reqSnap.docs) {
+          const reqExisting = reqDoc.data().authorizedUids as string[] | undefined;
+          const reqSame =
+            Array.isArray(reqExisting) &&
+            reqExisting.length === cleanUids.length &&
+            cleanUids.every((u, idx) => reqExisting[idx] === u);
+          if (!reqSame) {
+            refsToUpdate.push(reqDoc.ref);
+          }
+        }
+      }
+    }
+  }
+
+  if (refsToUpdate.length > 0) {
+    await commitBatchedAuthorizedUidUpdates(refsToUpdate, cleanUids);
+  }
+}
+
 export async function ensureAdminAndBootstrap(params: {
   uid: string;
   email: string;
@@ -82,9 +174,8 @@ export async function ensureAdminAndBootstrap(params: {
   photoURL: string;
 }): Promise<{ isAuthorizedAdmin: boolean }> {
   const { uid, email, displayName, photoURL } = params;
-  const isBootstrapped = email.toLowerCase() === 'edegraffenreid10@gmail.com';
+  const isBootstrapped = isBootstrappedAdminEmail(email);
 
-  // Check if user is already in admins collection
   let hasAdminDoc = false;
   try {
     const adminSnap = await getDoc(doc(db, 'admins', uid));
@@ -93,7 +184,6 @@ export async function ensureAdminAndBootstrap(params: {
       hasAdminDoc = data.role === 'admin' && data.active === true;
     }
   } catch {
-    // Non-admins may not have read access if doc doesn't exist
     hasAdminDoc = false;
   }
 
@@ -147,13 +237,29 @@ export async function ensureAdminAndBootstrap(params: {
     }
   }
 
-  // Seed default agencySettings/default if missing (and migrate initial default)
+  // Collect active admin UIDs when bootstrapped admin signs in
+  let activeAdminUids = [uid];
+  if (isBootstrapped) {
+    try {
+      const adminDocs = await getDocs(collection(db, 'admins'));
+      const activeFromDb = adminDocs.docs
+        .map((d) => d.data() as { uid?: string; active?: boolean; role?: string })
+        .filter((a) => a.active === true && a.role === 'admin' && a.uid)
+        .map((a) => a.uid!);
+      activeAdminUids = normalizeAuthorizedUids(uid, activeFromDb);
+    } catch {
+      activeAdminUids = [uid];
+    }
+  }
+
+  // Seed default agencySettings/default if missing
   try {
     const settingsRef = doc(db, 'agencySettings', 'default');
     const settingsSnap = await getDoc(settingsRef);
     if (!settingsSnap.exists()) {
       await setDoc(settingsRef, {
         ownerId: uid,
+        authorizedUids: activeAdminUids,
         agencyName: 'Twin Scorpion Digital',
         tagline: 'Web systems for modern small businesses.',
         supportEmail: email,
@@ -183,15 +289,19 @@ export async function ensureAdminAndBootstrap(params: {
     handleFirestoreError(error, OperationType.WRITE, 'agencySettings/default');
   }
 
-  // Seed built-in templates if templates collection is empty
+  // Seed built-in templates if empty or migrate legacy /src/assets/images paths
   try {
-    const existingTemplates = await getDocs(query(collection(db, 'templates'), limit(1)));
-    if (existingTemplates.empty) {
+    const templateQuery = isBootstrapped
+      ? query(collection(db, 'templates'))
+      : query(collection(db, 'templates'), where('authorizedUids', 'array-contains', uid));
+    const existingTemplates = await getDocs(templateQuery);
+    if (existingTemplates.empty && isBootstrapped) {
       const batch = writeBatch(db);
       for (const tpl of BUILT_IN_TEMPLATES) {
         const ref = doc(db, 'templates', tpl.id);
         batch.set(ref, {
           ownerId: uid,
+          authorizedUids: activeAdminUids,
           name: tpl.name,
           category: tpl.category,
           description: tpl.description,
@@ -207,22 +317,50 @@ export async function ensureAdminAndBootstrap(params: {
         });
       }
       await batch.commit();
+    } else if (!existingTemplates.empty && isBootstrapped) {
+      const legacyTemplates = existingTemplates.docs.filter((d) =>
+        String(d.data().thumbnailUrl || '').startsWith('/src/assets/images/')
+      );
+      if (legacyTemplates.length > 0) {
+        const batch = writeBatch(db);
+        for (const d of legacyTemplates) {
+          const url = String(d.data().thumbnailUrl).replace('/src/assets/images/', '/images/');
+          batch.update(d.ref, { thumbnailUrl: url, updatedAt: serverTimestamp() });
+        }
+        await batch.commit();
+      }
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, 'templates');
   }
 
+  // Sync authorizedUids across agency records when primary admin signs in
+  if (isBootstrapped) {
+    try {
+      await syncAuthorizedUidsToAgencyDocs(activeAdminUids);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, 'authorizedUids_sync');
+    }
+  }
+
   return { isAuthorizedAdmin: true };
 }
 
-export async function createClient(ownerId: string, actorEmail: string, raw: ClientInput): Promise<string> {
+export async function createClient(
+  ownerId: string,
+  actorEmail: string,
+  raw: ClientInput,
+  authorizedUids?: string[]
+): Promise<string> {
   const local = clientInputSchema.parse(raw);
   const validated = await validateWithBackend('/api/validate/client', local);
   const id = generateId('cli');
+  const allowedUids = normalizeAuthorizedUids(ownerId, authorizedUids);
   try {
     await setDoc(doc(db, 'clients', id), {
       ...validated,
       ownerId,
+      authorizedUids: allowedUids,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -231,6 +369,7 @@ export async function createClient(ownerId: string, actorEmail: string, raw: Cli
   }
   await logActivity({
     ownerId,
+    authorizedUids: allowedUids,
     actorEmail,
     action: 'created_client',
     entityType: 'client',
@@ -240,7 +379,13 @@ export async function createClient(ownerId: string, actorEmail: string, raw: Cli
   return id;
 }
 
-export async function updateClient(ownerId: string, actorEmail: string, clientId: string, raw: ClientInput): Promise<void> {
+export async function updateClient(
+  ownerId: string,
+  actorEmail: string,
+  clientId: string,
+  raw: ClientInput,
+  authorizedUids?: string[]
+): Promise<void> {
   const local = clientInputSchema.parse(raw);
   const validated = await validateWithBackend('/api/validate/client', local);
   try {
@@ -253,6 +398,7 @@ export async function updateClient(ownerId: string, actorEmail: string, clientId
   }
   await logActivity({
     ownerId,
+    authorizedUids,
     actorEmail,
     action: 'updated_client',
     entityType: 'client',
@@ -261,30 +407,75 @@ export async function updateClient(ownerId: string, actorEmail: string, clientId
   });
 }
 
-export async function deleteClient(ownerId: string, actorEmail: string, clientId: string, businessName: string): Promise<void> {
+export async function archiveClient(
+  ownerId: string,
+  actorEmail: string,
+  client: ClientRecord,
+  authorizedUids?: string[]
+): Promise<void> {
   try {
-    await deleteDoc(doc(db, 'clients', clientId));
+    await updateDoc(doc(db, 'clients', client.id), {
+      status: 'archived',
+      updatedAt: serverTimestamp(),
+    });
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `clients/${clientId}`);
+    handleFirestoreError(error, OperationType.UPDATE, `clients/${client.id}`);
   }
   await logActivity({
     ownerId,
+    authorizedUids,
     actorEmail,
-    action: 'deleted_client',
+    action: 'archived_client',
     entityType: 'client',
-    entityId: clientId,
-    summary: `Removed client ${businessName}`,
+    entityId: client.id,
+    summary: `Archived client ${client.businessName} (historical records preserved)`,
   });
 }
 
-export async function createProject(ownerId: string, actorEmail: string, raw: ProjectInput): Promise<string> {
+export async function hasLinkedClientRecords(
+  clientId: string,
+  ownerId: string,
+  actorEmail: string
+): Promise<{ projects: number; invoices: number; subscriptions: number }> {
+  const isPrimary = isBootstrappedAdminEmail(actorEmail);
+  const buildCheckQuery = (colName: 'projects' | 'invoices' | 'subscriptions') =>
+    isPrimary
+      ? query(collection(db, colName), where('clientId', '==', clientId), limit(1))
+      : query(
+          collection(db, colName),
+          where('clientId', '==', clientId),
+          where('authorizedUids', 'array-contains', ownerId),
+          limit(1)
+        );
+
+  const [projSnap, invSnap, subSnap] = await Promise.all([
+    getDocs(buildCheckQuery('projects')),
+    getDocs(buildCheckQuery('invoices')),
+    getDocs(buildCheckQuery('subscriptions')),
+  ]);
+
+  return {
+    projects: projSnap.size,
+    invoices: invSnap.size,
+    subscriptions: subSnap.size,
+  };
+}
+
+export async function createProject(
+  ownerId: string,
+  actorEmail: string,
+  raw: ProjectInput,
+  authorizedUids?: string[]
+): Promise<string> {
   const local = projectInputSchema.parse(raw);
   const validated = await validateWithBackend('/api/validate/project', local);
   const id = generateId('prj');
+  const allowedUids = normalizeAuthorizedUids(ownerId, authorizedUids);
   try {
     await setDoc(doc(db, 'projects', id), {
       ...validated,
       ownerId,
+      authorizedUids: allowedUids,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -299,6 +490,7 @@ export async function createProject(ownerId: string, actorEmail: string, raw: Pr
   }
   await logActivity({
     ownerId,
+    authorizedUids: allowedUids,
     actorEmail,
     action: 'created_project',
     entityType: 'project',
@@ -308,7 +500,13 @@ export async function createProject(ownerId: string, actorEmail: string, raw: Pr
   return id;
 }
 
-export async function updateProject(ownerId: string, actorEmail: string, projectId: string, raw: ProjectInput): Promise<void> {
+export async function updateProject(
+  ownerId: string,
+  actorEmail: string,
+  projectId: string,
+  raw: ProjectInput,
+  authorizedUids?: string[]
+): Promise<void> {
   const local = projectInputSchema.parse(raw);
   const validated = await validateWithBackend('/api/validate/project', local);
   try {
@@ -321,6 +519,7 @@ export async function updateProject(ownerId: string, actorEmail: string, project
   }
   await logActivity({
     ownerId,
+    authorizedUids,
     actorEmail,
     action: 'updated_project',
     entityType: 'project',
@@ -331,13 +530,14 @@ export async function updateProject(ownerId: string, actorEmail: string, project
 
 export async function assignTemplateToProject(params: {
   ownerId: string;
+  authorizedUids?: string[];
   actorEmail: string;
   projectId: string;
   projectTitle: string;
   templateId: string;
   templateName: string;
 }): Promise<void> {
-  const { ownerId, actorEmail, projectId, projectTitle, templateId, templateName } = params;
+  const { ownerId, authorizedUids, actorEmail, projectId, projectTitle, templateId, templateName } = params;
   try {
     await updateDoc(doc(db, 'projects', projectId), {
       templateId,
@@ -353,6 +553,7 @@ export async function assignTemplateToProject(params: {
   }
   await logActivity({
     ownerId,
+    authorizedUids,
     actorEmail,
     action: 'assigned_template',
     entityType: 'template',
@@ -361,7 +562,13 @@ export async function assignTemplateToProject(params: {
   });
 }
 
-export async function deleteProject(ownerId: string, actorEmail: string, projectId: string, title: string): Promise<void> {
+export async function deleteProject(
+  ownerId: string,
+  actorEmail: string,
+  projectId: string,
+  title: string,
+  authorizedUids?: string[]
+): Promise<void> {
   try {
     await deleteDoc(doc(db, 'projects', projectId));
   } catch (error) {
@@ -369,6 +576,7 @@ export async function deleteProject(ownerId: string, actorEmail: string, project
   }
   await logActivity({
     ownerId,
+    authorizedUids,
     actorEmail,
     action: 'deleted_project',
     entityType: 'project',
@@ -377,14 +585,21 @@ export async function deleteProject(ownerId: string, actorEmail: string, project
   });
 }
 
-export async function createCustomTemplate(ownerId: string, actorEmail: string, raw: TemplateInput): Promise<string> {
+export async function createCustomTemplate(
+  ownerId: string,
+  actorEmail: string,
+  raw: TemplateInput,
+  authorizedUids?: string[]
+): Promise<string> {
   const local = templateInputSchema.parse(raw);
   const validated = await validateWithBackend('/api/validate/template', local);
   const id = generateId('tpl');
+  const allowedUids = normalizeAuthorizedUids(ownerId, authorizedUids);
   try {
     await setDoc(doc(db, 'templates', id), {
       ...validated,
       ownerId,
+      authorizedUids: allowedUids,
       isBuiltIn: false,
       usageCount: 0,
       createdAt: serverTimestamp(),
@@ -395,6 +610,7 @@ export async function createCustomTemplate(ownerId: string, actorEmail: string, 
   }
   await logActivity({
     ownerId,
+    authorizedUids: allowedUids,
     actorEmail,
     action: 'created_template',
     entityType: 'template',
@@ -404,14 +620,21 @@ export async function createCustomTemplate(ownerId: string, actorEmail: string, 
   return id;
 }
 
-export async function createInvoice(ownerId: string, actorEmail: string, raw: InvoiceInput): Promise<string> {
+export async function createInvoice(
+  ownerId: string,
+  actorEmail: string,
+  raw: InvoiceInput,
+  authorizedUids?: string[]
+): Promise<string> {
   const local = invoiceInputSchema.parse(raw);
   const validated = await validateWithBackend('/api/validate/invoice', local);
   const id = generateId('inv');
+  const allowedUids = normalizeAuthorizedUids(ownerId, authorizedUids);
   try {
     await setDoc(doc(db, 'invoices', id), {
       ...validated,
       ownerId,
+      authorizedUids: allowedUids,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -420,6 +643,7 @@ export async function createInvoice(ownerId: string, actorEmail: string, raw: In
   }
   await logActivity({
     ownerId,
+    authorizedUids: allowedUids,
     actorEmail,
     action: 'created_invoice',
     entityType: 'invoice',
@@ -429,7 +653,13 @@ export async function createInvoice(ownerId: string, actorEmail: string, raw: In
   return id;
 }
 
-export async function updateInvoice(ownerId: string, actorEmail: string, invoiceId: string, raw: InvoiceInput): Promise<void> {
+export async function updateInvoice(
+  ownerId: string,
+  actorEmail: string,
+  invoiceId: string,
+  raw: InvoiceInput,
+  authorizedUids?: string[]
+): Promise<void> {
   const local = invoiceInputSchema.parse(raw);
   const validated = await validateWithBackend('/api/validate/invoice', local);
   try {
@@ -442,6 +672,7 @@ export async function updateInvoice(ownerId: string, actorEmail: string, invoice
   }
   await logActivity({
     ownerId,
+    authorizedUids,
     actorEmail,
     action: 'updated_invoice',
     entityType: 'invoice',
@@ -450,7 +681,13 @@ export async function updateInvoice(ownerId: string, actorEmail: string, invoice
   });
 }
 
-export async function deleteInvoice(ownerId: string, actorEmail: string, invoiceId: string, invoiceNumber: string): Promise<void> {
+export async function deleteInvoice(
+  ownerId: string,
+  actorEmail: string,
+  invoiceId: string,
+  invoiceNumber: string,
+  authorizedUids?: string[]
+): Promise<void> {
   try {
     await deleteDoc(doc(db, 'invoices', invoiceId));
   } catch (error) {
@@ -458,6 +695,7 @@ export async function deleteInvoice(ownerId: string, actorEmail: string, invoice
   }
   await logActivity({
     ownerId,
+    authorizedUids,
     actorEmail,
     action: 'deleted_invoice',
     entityType: 'invoice',
@@ -466,14 +704,21 @@ export async function deleteInvoice(ownerId: string, actorEmail: string, invoice
   });
 }
 
-export async function createSubscription(ownerId: string, actorEmail: string, raw: SubscriptionInput): Promise<string> {
+export async function createSubscription(
+  ownerId: string,
+  actorEmail: string,
+  raw: SubscriptionInput,
+  authorizedUids?: string[]
+): Promise<string> {
   const local = subscriptionInputSchema.parse(raw);
   const validated = await validateWithBackend('/api/validate/subscription', local);
   const id = generateId('sub');
+  const allowedUids = normalizeAuthorizedUids(ownerId, authorizedUids);
   try {
     await setDoc(doc(db, 'subscriptions', id), {
       ...validated,
       ownerId,
+      authorizedUids: allowedUids,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -482,6 +727,7 @@ export async function createSubscription(ownerId: string, actorEmail: string, ra
   }
   await logActivity({
     ownerId,
+    authorizedUids: allowedUids,
     actorEmail,
     action: 'created_subscription',
     entityType: 'subscription',
@@ -491,7 +737,13 @@ export async function createSubscription(ownerId: string, actorEmail: string, ra
   return id;
 }
 
-export async function updateSubscription(ownerId: string, actorEmail: string, subscriptionId: string, raw: SubscriptionInput): Promise<void> {
+export async function updateSubscription(
+  ownerId: string,
+  actorEmail: string,
+  subscriptionId: string,
+  raw: SubscriptionInput,
+  authorizedUids?: string[]
+): Promise<void> {
   const local = subscriptionInputSchema.parse(raw);
   const validated = await validateWithBackend('/api/validate/subscription', local);
   try {
@@ -504,6 +756,7 @@ export async function updateSubscription(ownerId: string, actorEmail: string, su
   }
   await logActivity({
     ownerId,
+    authorizedUids,
     actorEmail,
     action: 'updated_subscription',
     entityType: 'subscription',
@@ -512,7 +765,13 @@ export async function updateSubscription(ownerId: string, actorEmail: string, su
   });
 }
 
-export async function deleteSubscription(ownerId: string, actorEmail: string, subscriptionId: string, clientName: string): Promise<void> {
+export async function deleteSubscription(
+  ownerId: string,
+  actorEmail: string,
+  subscriptionId: string,
+  clientName: string,
+  authorizedUids?: string[]
+): Promise<void> {
   try {
     await deleteDoc(doc(db, 'subscriptions', subscriptionId));
   } catch (error) {
@@ -520,6 +779,7 @@ export async function deleteSubscription(ownerId: string, actorEmail: string, su
   }
   await logActivity({
     ownerId,
+    authorizedUids,
     actorEmail,
     action: 'deleted_subscription',
     entityType: 'subscription',
@@ -528,14 +788,21 @@ export async function deleteSubscription(ownerId: string, actorEmail: string, su
   });
 }
 
-export async function createUpdateRequest(ownerId: string, actorEmail: string, raw: UpdateRequestInput): Promise<string> {
+export async function createUpdateRequest(
+  ownerId: string,
+  actorEmail: string,
+  raw: UpdateRequestInput,
+  authorizedUids?: string[]
+): Promise<string> {
   const local = updateRequestInputSchema.parse(raw);
   const validated = await validateWithBackend('/api/validate/update-request', local);
   const id = generateId('req');
+  const allowedUids = normalizeAuthorizedUids(ownerId, authorizedUids);
   try {
     await setDoc(doc(db, 'subscriptions', validated.subscriptionId, 'updateRequests', id), {
       ...validated,
       ownerId,
+      authorizedUids: allowedUids,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -545,10 +812,15 @@ export async function createUpdateRequest(ownerId: string, actorEmail: string, r
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `subscriptions/${validated.subscriptionId}/updateRequests/${id}`);
+    handleFirestoreError(
+      error,
+      OperationType.CREATE,
+      `subscriptions/${validated.subscriptionId}/updateRequests/${id}`
+    );
   }
   await logActivity({
     ownerId,
+    authorizedUids: allowedUids,
     actorEmail,
     action: 'logged_update_request',
     entityType: 'subscription',
@@ -560,6 +832,7 @@ export async function createUpdateRequest(ownerId: string, actorEmail: string, r
 
 export async function updateUpdateRequestStatus(params: {
   ownerId: string;
+  authorizedUids?: string[];
   actorEmail: string;
   subscriptionId: string;
   requestId: string;
@@ -585,6 +858,7 @@ export async function updateUpdateRequestStatus(params: {
   }
   await logActivity({
     ownerId: params.ownerId,
+    authorizedUids: params.authorizedUids,
     actorEmail: params.actorEmail,
     action: 'updated_maintenance_request',
     entityType: 'subscription',
@@ -593,7 +867,12 @@ export async function updateUpdateRequestStatus(params: {
   });
 }
 
-export async function saveAgencySettings(ownerId: string, actorEmail: string, raw: AgencySettingsInput): Promise<void> {
+export async function saveAgencySettings(
+  ownerId: string,
+  actorEmail: string,
+  raw: AgencySettingsInput,
+  authorizedUids?: string[]
+): Promise<void> {
   const local = agencySettingsInputSchema.parse(raw);
   const validated = await validateWithBackend('/api/validate/settings', local);
   try {
@@ -608,6 +887,7 @@ export async function saveAgencySettings(ownerId: string, actorEmail: string, ra
       await setDoc(ref, {
         ...validated,
         ownerId,
+        authorizedUids: normalizeAuthorizedUids(ownerId, authorizedUids),
         updatedAt: serverTimestamp(),
       });
     }
@@ -616,6 +896,7 @@ export async function saveAgencySettings(ownerId: string, actorEmail: string, ra
   }
   await logActivity({
     ownerId,
+    authorizedUids,
     actorEmail,
     action: 'updated_settings',
     entityType: 'settings',
@@ -630,29 +911,50 @@ export async function addAuthorizedAdmin(params: {
   targetUid: string;
   targetEmail: string;
   targetName: string;
+  currentAuthorizedUids?: string[];
 }): Promise<void> {
-  const { actorUid, actorEmail, targetUid, targetEmail, targetName } = params;
+  const { actorUid, actorEmail, targetUid, targetEmail, targetName, currentAuthorizedUids } = params;
+  const cleanUid = targetUid.trim();
+  const cleanEmail = targetEmail.trim();
+  const cleanName = targetName.trim();
+
+  if (!cleanUid || cleanUid.length > 128 || !VALID_ID_REGEX.test(cleanUid)) {
+    throw new Error('Firebase Auth UID must be 1–128 characters using letters, numbers, underscores, or hyphens.');
+  }
+  if (cleanEmail.length < 3 || cleanEmail.length > 200 || !cleanEmail.includes('@')) {
+    throw new Error('Provide a valid verified administrator email address.');
+  }
+  if (cleanName.length < 1 || cleanName.length > 120) {
+    throw new Error('Display name must be between 1 and 120 characters.');
+  }
+
+  const nextUids = normalizeAuthorizedUids(actorUid, [...(currentAuthorizedUids || []), cleanUid]);
+
   try {
-    await setDoc(doc(db, 'admins', targetUid), {
-      uid: targetUid,
-      email: targetEmail.trim(),
-      displayName: targetName.trim(),
+    await setDoc(doc(db, 'admins', cleanUid), {
+      uid: cleanUid,
+      email: cleanEmail,
+      displayName: cleanName,
       role: 'admin',
       active: true,
       addedBy: actorUid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    if (isBootstrappedAdminEmail(actorEmail)) {
+      await syncAuthorizedUidsToAgencyDocs(nextUids);
+    }
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `admins/${targetUid}`);
+    handleFirestoreError(error, OperationType.CREATE, `admins/${cleanUid}`);
   }
   await logActivity({
     ownerId: actorUid,
+    authorizedUids: nextUids,
     actorEmail,
     action: 'added_admin',
     entityType: 'auth',
-    entityId: targetUid,
-    summary: `Granted agency admin access to ${targetEmail}`,
+    entityId: cleanUid,
+    summary: `Granted agency admin access to ${cleanEmail}`,
   });
 }
 
@@ -663,7 +965,15 @@ export async function toggleAdminActive(params: {
   displayName: string;
   email: string;
   active: boolean;
+  currentAuthorizedUids?: string[];
 }): Promise<void> {
+  const baseUids = (params.currentAuthorizedUids || [params.actorUid]).filter(
+    (u) => u !== params.adminId
+  );
+  const nextUids = params.active
+    ? normalizeAuthorizedUids(params.actorUid, [...baseUids, params.adminId])
+    : normalizeAuthorizedUids(params.actorUid, baseUids);
+
   try {
     await updateDoc(doc(db, 'admins', params.adminId), {
       displayName: params.displayName,
@@ -671,11 +981,15 @@ export async function toggleAdminActive(params: {
       active: params.active,
       updatedAt: serverTimestamp(),
     });
+    if (isBootstrappedAdminEmail(params.actorEmail)) {
+      await syncAuthorizedUidsToAgencyDocs(nextUids);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `admins/${params.adminId}`);
   }
   await logActivity({
     ownerId: params.actorUid,
+    authorizedUids: nextUids,
     actorEmail: params.actorEmail,
     action: params.active ? 'activated_admin' : 'suspended_admin',
     entityType: 'auth',
@@ -684,13 +998,21 @@ export async function toggleAdminActive(params: {
   });
 }
 
-export async function seedSampleWorkspace(ownerId: string, actorEmail: string): Promise<void> {
-  // Check if clients already exist
-  const existingClients = await getDocs(query(collection(db, 'clients'), orderBy('createdAt', 'desc'), limit(1)));
+export async function seedSampleWorkspace(
+  ownerId: string,
+  actorEmail: string,
+  authorizedUids?: string[]
+): Promise<void> {
+  const isPrimary = isBootstrappedAdminEmail(actorEmail);
+  const checkQ = isPrimary
+    ? query(collection(db, 'clients'), limit(1))
+    : query(collection(db, 'clients'), where('authorizedUids', 'array-contains', ownerId), limit(1));
+  const existingClients = await getDocs(checkQ);
   if (!existingClients.empty) {
     return;
   }
 
+  const allowedUids = normalizeAuthorizedUids(ownerId, authorizedUids);
   const c1 = 'cli_cut_and_hone';
   const c2 = 'cli_bistro_verve';
   const c3 = 'cli_brightpath_clean';
@@ -699,6 +1021,7 @@ export async function seedSampleWorkspace(ownerId: string, actorEmail: string): 
   const batch = writeBatch(db);
   batch.set(doc(db, 'clients', c1), {
     ownerId,
+    authorizedUids: allowedUids,
     businessName: 'The Cut & Hone Barbershop',
     industry: 'Barbershops',
     contactPerson: 'Marcus Vance',
@@ -713,6 +1036,7 @@ export async function seedSampleWorkspace(ownerId: string, actorEmail: string): 
   });
   batch.set(doc(db, 'clients', c2), {
     ownerId,
+    authorizedUids: allowedUids,
     businessName: 'Bistro Verve',
     industry: 'Restaurants',
     contactPerson: 'Elena Rostova',
@@ -727,6 +1051,7 @@ export async function seedSampleWorkspace(ownerId: string, actorEmail: string): 
   });
   batch.set(doc(db, 'clients', c3), {
     ownerId,
+    authorizedUids: allowedUids,
     businessName: 'BrightPath Home Care',
     industry: 'Cleaning Companies',
     contactPerson: 'Devon Carter',
@@ -741,6 +1066,7 @@ export async function seedSampleWorkspace(ownerId: string, actorEmail: string): 
   });
   batch.set(doc(db, 'clients', c4), {
     ownerId,
+    authorizedUids: allowedUids,
     businessName: 'Apex European Auto',
     industry: 'Auto Repair',
     contactPerson: 'Tomasz Kowalski',
@@ -754,14 +1080,13 @@ export async function seedSampleWorkspace(ownerId: string, actorEmail: string): 
     updatedAt: serverTimestamp(),
   });
 
-  // Note: Projects, Invoices, Subscriptions require clients to exist first in security rules!
-  // Commit clients batch first, then commit dependent documents.
   try {
     await batch.commit();
 
     const depBatch = writeBatch(db);
     depBatch.set(doc(db, 'projects', 'prj_cut_hone_v2'), {
       ownerId,
+      authorizedUids: allowedUids,
       clientId: c1,
       clientName: 'The Cut & Hone Barbershop',
       title: 'Cut & Hone Booking Platform',
@@ -779,6 +1104,7 @@ export async function seedSampleWorkspace(ownerId: string, actorEmail: string): 
     });
     depBatch.set(doc(db, 'projects', 'prj_bistro_launch'), {
       ownerId,
+      authorizedUids: allowedUids,
       clientId: c2,
       clientName: 'Bistro Verve',
       title: 'Bistro Verve Flagship Website',
@@ -796,6 +1122,7 @@ export async function seedSampleWorkspace(ownerId: string, actorEmail: string): 
     });
     depBatch.set(doc(db, 'projects', 'prj_brightpath_web'), {
       ownerId,
+      authorizedUids: allowedUids,
       clientId: c3,
       clientName: 'BrightPath Home Care',
       title: 'Residential Quote Funnel',
@@ -814,6 +1141,7 @@ export async function seedSampleWorkspace(ownerId: string, actorEmail: string): 
 
     depBatch.set(doc(db, 'invoices', 'inv_1041'), {
       ownerId,
+      authorizedUids: allowedUids,
       clientId: c2,
       clientName: 'Bistro Verve',
       projectId: 'prj_bistro_launch',
@@ -829,6 +1157,7 @@ export async function seedSampleWorkspace(ownerId: string, actorEmail: string): 
     });
     depBatch.set(doc(db, 'invoices', 'inv_1042'), {
       ownerId,
+      authorizedUids: allowedUids,
       clientId: c1,
       clientName: 'The Cut & Hone Barbershop',
       projectId: 'prj_cut_hone_v2',
@@ -844,6 +1173,7 @@ export async function seedSampleWorkspace(ownerId: string, actorEmail: string): 
     });
     depBatch.set(doc(db, 'invoices', 'inv_1043'), {
       ownerId,
+      authorizedUids: allowedUids,
       clientId: c3,
       clientName: 'BrightPath Home Care',
       projectId: 'prj_brightpath_web',
@@ -860,6 +1190,7 @@ export async function seedSampleWorkspace(ownerId: string, actorEmail: string): 
 
     depBatch.set(doc(db, 'subscriptions', 'sub_bistro_care'), {
       ownerId,
+      authorizedUids: allowedUids,
       clientId: c2,
       clientName: 'Bistro Verve',
       planName: 'Priority Care & Menu Updates',
@@ -873,6 +1204,7 @@ export async function seedSampleWorkspace(ownerId: string, actorEmail: string): 
     });
     depBatch.set(doc(db, 'subscriptions', 'sub_cut_care'), {
       ownerId,
+      authorizedUids: allowedUids,
       clientId: c1,
       clientName: 'The Cut & Hone Barbershop',
       planName: 'Essential Hosting & Security',
@@ -887,9 +1219,9 @@ export async function seedSampleWorkspace(ownerId: string, actorEmail: string): 
 
     await depBatch.commit();
 
-    // Also add 1 update request under sub_bistro_care
     await setDoc(doc(db, 'subscriptions', 'sub_bistro_care', 'updateRequests', 'req_wine_menu'), {
       ownerId,
+      authorizedUids: allowedUids,
       subscriptionId: 'sub_bistro_care',
       title: 'Update winter wine pairing list',
       details: 'Swap autumn tasting flights for the 4 new Piedmont reds on the Dinner Menu page.',
@@ -901,6 +1233,7 @@ export async function seedSampleWorkspace(ownerId: string, actorEmail: string): 
 
     await logActivity({
       ownerId,
+      authorizedUids: allowedUids,
       actorEmail,
       action: 'seeded_workspace',
       entityType: 'settings',

@@ -3,6 +3,7 @@ import { z } from 'zod';
 export const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 export const ISO_DATE_REGEX = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 export const HEX_COLOR_REGEX = /^#[0-9a-fA-F]{6}$/;
+export const SAFE_THUMBNAIL_URL_REGEX = /^(\/[a-zA-Z0-9_./-]+|https?:\/\/[^\s"'<>]+)$/;
 
 export const CLIENT_STATUSES = ['lead', 'active', 'paused', 'archived'] as const;
 export type ClientStatus = (typeof CLIENT_STATUSES)[number];
@@ -62,7 +63,12 @@ export const templateInputSchema = z.object({
   name: z.string().trim().min(1, 'Template name is required').max(120),
   category: z.enum(TEMPLATE_CATEGORIES),
   description: z.string().trim().min(1, 'Description is required').max(600),
-  thumbnailUrl: z.string().trim().min(1).max(500),
+  thumbnailUrl: z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .regex(SAFE_THUMBNAIL_URL_REGEX, 'Thumbnail URL must be a relative path or http(s) URL'),
   demoHeadline: z.string().trim().min(1, 'Demo headline is required').max(160),
   demoSubheadline: z.string().trim().min(1, 'Demo subheadline is required').max(300),
   primaryColor: z.string().trim().regex(HEX_COLOR_REGEX, 'Must be a valid 6-digit hex color'),
@@ -124,6 +130,7 @@ export type AgencySettingsInput = z.infer<typeof agencySettingsInputSchema>;
 export interface ClientRecord extends ClientInput {
   id: string;
   ownerId: string;
+  authorizedUids?: string[];
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -131,6 +138,7 @@ export interface ClientRecord extends ClientInput {
 export interface ProjectRecord extends ProjectInput {
   id: string;
   ownerId: string;
+  authorizedUids?: string[];
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -138,6 +146,7 @@ export interface ProjectRecord extends ProjectInput {
 export interface TemplateRecord extends TemplateInput {
   id: string;
   ownerId: string;
+  authorizedUids?: string[];
   isBuiltIn: boolean;
   usageCount: number;
   createdAt?: unknown;
@@ -147,6 +156,7 @@ export interface TemplateRecord extends TemplateInput {
 export interface InvoiceRecord extends InvoiceInput {
   id: string;
   ownerId: string;
+  authorizedUids?: string[];
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -154,6 +164,7 @@ export interface InvoiceRecord extends InvoiceInput {
 export interface SubscriptionRecord extends SubscriptionInput {
   id: string;
   ownerId: string;
+  authorizedUids?: string[];
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -161,6 +172,7 @@ export interface SubscriptionRecord extends SubscriptionInput {
 export interface UpdateRequestRecord extends UpdateRequestInput {
   id: string;
   ownerId: string;
+  authorizedUids?: string[];
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -168,6 +180,7 @@ export interface UpdateRequestRecord extends UpdateRequestInput {
 export interface ActivityLogRecord {
   id: string;
   ownerId: string;
+  authorizedUids?: string[];
   actorEmail: string;
   action: string;
   entityType: 'client' | 'project' | 'template' | 'invoice' | 'subscription' | 'settings' | 'auth';
@@ -179,6 +192,7 @@ export interface ActivityLogRecord {
 export interface AgencySettingsRecord extends AgencySettingsInput {
   id: string;
   ownerId: string;
+  authorizedUids?: string[];
   updatedAt?: unknown;
 }
 

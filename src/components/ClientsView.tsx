@@ -1,4 +1,4 @@
-import { FolderPlus, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { Archive, FolderPlus, Pencil, Plus, Search } from 'lucide-react';
 import React, { useMemo, useState } from 'react';
 import {
   CLIENT_STATUSES,
@@ -6,16 +6,22 @@ import {
   type ClientInput,
   type ClientRecord,
   type ClientStatus,
+  type InvoiceRecord,
+  type ProjectRecord,
+  type SubscriptionRecord,
 } from '../shared/validation.ts';
 import { Modal } from './Modal.tsx';
 import { StatusText } from './StatusText.tsx';
 
 interface ClientsViewProps {
   clients: ClientRecord[];
+  projects: ProjectRecord[];
+  invoices: InvoiceRecord[];
+  subscriptions: SubscriptionRecord[];
   accentColor: string;
   onCreateClient: (input: ClientInput) => Promise<void>;
   onUpdateClient: (id: string, input: ClientInput) => Promise<void>;
-  onDeleteClient: (id: string, businessName: string) => Promise<void>;
+  onArchiveClient: (client: ClientRecord) => Promise<void>;
   onStartProjectForClient: (client: ClientRecord) => void;
   externalCreateOpen: boolean;
   onCloseExternalCreate: () => void;
@@ -46,10 +52,13 @@ const INDUSTRY_SUGGESTIONS = [
 
 export function ClientsView({
   clients,
+  projects,
+  invoices,
+  subscriptions,
   accentColor,
   onCreateClient,
   onUpdateClient,
-  onDeleteClient,
+  onArchiveClient,
   onStartProjectForClient,
   externalCreateOpen,
   onCloseExternalCreate,
@@ -61,7 +70,8 @@ export function ClientsView({
   const [form, setForm] = useState<ClientInput>(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<ClientRecord | null>(null);
+  const [archiveTarget, setArchiveTarget] = useState<ClientRecord | null>(null);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
 
   const isModalOpen = localModalOpen || externalCreateOpen;
 
@@ -136,12 +146,28 @@ export function ClientsView({
     }
   }
 
-  async function confirmDelete() {
-    if (!deleteTarget) return;
+  const linkedCounts = useMemo(() => {
+    if (!archiveTarget) return { projects: 0, invoices: 0, subscriptions: 0, total: 0 };
+    const pCount = projects.filter((p) => p.clientId === archiveTarget.id).length;
+    const iCount = invoices.filter((i) => i.clientId === archiveTarget.id).length;
+    const sCount = subscriptions.filter((s) => s.clientId === archiveTarget.id).length;
+    return {
+      projects: pCount,
+      invoices: iCount,
+      subscriptions: sCount,
+      total: pCount + iCount + sCount,
+    };
+  }, [archiveTarget, projects, invoices, subscriptions]);
+
+  async function confirmArchive() {
+    if (!archiveTarget) return;
+    setArchiveError(null);
     setSubmitting(true);
     try {
-      await onDeleteClient(deleteTarget.id, deleteTarget.businessName);
-      setDeleteTarget(null);
+      await onArchiveClient(archiveTarget);
+      setArchiveTarget(null);
+    } catch (err) {
+      setArchiveError(err instanceof Error ? err.message : 'Unable to archive client.');
     } finally {
       setSubmitting(false);
     }
@@ -270,14 +296,20 @@ export function ClientsView({
                         >
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setDeleteTarget(client)}
-                          aria-label={`Delete ${client.businessName}`}
-                          className="p-1.5 rounded-md text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {client.status !== 'archived' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setArchiveError(null);
+                              setArchiveTarget(client);
+                            }}
+                            title="Archive client"
+                            aria-label={`Archive ${client.businessName}`}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-amber-300 hover:bg-amber-500/10 transition-colors cursor-pointer"
+                          >
+                            <Archive className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -464,21 +496,45 @@ export function ClientsView({
         </form>
       </Modal>
 
-      {/* Delete Confirmation Modal */}
+      {/* Safe Archive Confirmation Modal */}
       <Modal
-        open={Boolean(deleteTarget)}
-        title="Delete Client"
-        subtitle="This permanently removes the client record from Firestore."
+        open={Boolean(archiveTarget)}
+        title="Archive Client"
+        subtitle="Archiving preserves financial invoices, projects, and subscription history."
         maxWidthClass="max-w-md"
-        onClose={() => setDeleteTarget(null)}
+        onClose={() => {
+          setArchiveError(null);
+          setArchiveTarget(null);
+        }}
       >
+        {archiveError && (
+          <div className="mb-4 p-3 rounded-lg bg-red-500/10 border border-red-500/20 text-xs text-red-300">
+            {archiveError}
+          </div>
+        )}
         <p className="text-sm text-slate-300 leading-relaxed">
-          Are you sure you want to delete <strong className="text-white">{deleteTarget?.businessName}</strong>?
+          Archive <strong className="text-white">{archiveTarget?.businessName}</strong>? You can restore this client later by editing its status.
         </p>
-        <div className="mt-6 flex items-center justify-end gap-3">
+
+        <div className="mt-4 p-3.5 rounded-lg bg-white/[0.04] border border-white/[0.08] text-xs text-slate-300 leading-relaxed">
+          {linkedCounts.total > 0 ? (
+            <>
+              Preserves <strong>{linkedCounts.projects}</strong> project(s),{' '}
+              <strong>{linkedCounts.invoices}</strong> invoice(s), and{' '}
+              <strong>{linkedCounts.subscriptions}</strong> maintenance plan(s).
+            </>
+          ) : (
+            'All client profile details and historical records will be preserved safely.'
+          )}
+        </div>
+
+        <div className="mt-6 flex flex-wrap items-center justify-end gap-2.5">
           <button
             type="button"
-            onClick={() => setDeleteTarget(null)}
+            onClick={() => {
+              setArchiveError(null);
+              setArchiveTarget(null);
+            }}
             className="px-4 py-2 rounded-lg text-xs font-medium text-slate-300 bg-white/[0.06] hover:bg-white/[0.1] cursor-pointer"
           >
             Cancel
@@ -486,10 +542,12 @@ export function ClientsView({
           <button
             type="button"
             disabled={submitting}
-            onClick={confirmDelete}
-            className="px-4 py-2 rounded-lg text-xs font-semibold bg-red-500 hover:bg-red-400 text-white cursor-pointer"
+            onClick={confirmArchive}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold text-slate-950 cursor-pointer"
+            style={{ backgroundColor: accentColor }}
           >
-            {submitting ? 'Deleting...' : 'Delete Client'}
+            <Archive className="w-3.5 h-3.5" />
+            {submitting ? 'Archiving...' : 'Archive Client'}
           </button>
         </div>
       </Modal>

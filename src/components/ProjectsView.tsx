@@ -53,6 +53,7 @@ export function ProjectsView({
   const [localModalOpen, setLocalModalOpen] = useState(false);
   const [editingProject, setEditingProject] = useState<ProjectRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ProjectRecord | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -194,10 +195,13 @@ export function ProjectsView({
 
   async function confirmDelete() {
     if (!deleteTarget) return;
+    setDeleteError(null);
     setSubmitting(true);
     try {
       await onDeleteProject(deleteTarget.id, deleteTarget.title);
       setDeleteTarget(null);
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Unable to delete project.');
     } finally {
       setSubmitting(false);
     }
@@ -351,7 +355,10 @@ export function ProjectsView({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setDeleteTarget(project)}
+                          onClick={() => {
+                            setDeleteError(null);
+                            setDeleteTarget(project);
+                          }}
                           aria-label={`Delete ${project.title}`}
                           className="p-1.5 rounded-md text-slate-400 hover:text-red-400 hover:bg-red-500/10 cursor-pointer"
                         >
@@ -403,7 +410,7 @@ export function ProjectsView({
                 <option value="">Select client...</option>
                 {clients.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.businessName}
+                    {c.businessName}{c.status === 'archived' ? ' (Archived)' : ''}
                   </option>
                 ))}
               </select>
@@ -585,15 +592,26 @@ export function ProjectsView({
         title="Delete Project"
         subtitle="Confirm permanent removal"
         maxWidthClass="max-w-md"
-        onClose={() => setDeleteTarget(null)}
+        onClose={() => {
+          setDeleteError(null);
+          setDeleteTarget(null);
+        }}
       >
+        {deleteError && (
+          <div className="mb-4 p-3 rounded-lg bg-red-500/10 border border-red-500/20 text-xs text-red-300">
+            {deleteError}
+          </div>
+        )}
         <p className="text-sm text-slate-300 leading-relaxed">
           Delete project <strong className="text-white">{deleteTarget?.title}</strong>?
         </p>
         <div className="mt-6 flex items-center justify-end gap-3">
           <button
             type="button"
-            onClick={() => setDeleteTarget(null)}
+            onClick={() => {
+              setDeleteError(null);
+              setDeleteTarget(null);
+            }}
             className="px-4 py-2 rounded-lg text-xs font-medium text-slate-300 bg-white/[0.06] cursor-pointer"
           >
             Cancel

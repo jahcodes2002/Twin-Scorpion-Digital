@@ -6,10 +6,18 @@ import { auth, googleProvider } from '../lib/firebase.ts';
 interface AuthGateProps {
   mode: 'signin' | 'unauthorized';
   userEmail?: string | null;
+  userUid?: string | null;
+  unverifiedEmail?: boolean;
   agencyName: string;
 }
 
-export function AuthGate({ mode, userEmail, agencyName }: AuthGateProps) {
+export function AuthGate({
+  mode,
+  userEmail,
+  userUid,
+  unverifiedEmail,
+  agencyName,
+}: AuthGateProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,6 +60,8 @@ export function AuthGate({ mode, userEmail, agencyName }: AuthGateProps) {
           <p className="text-sm text-slate-400 mt-2 leading-relaxed">
             {mode === 'signin'
               ? 'Sign in with an authorized administrator Google account to manage clients, website builds, templates, and recurring maintenance.'
+              : unverifiedEmail
+              ? 'Your account email is not verified. Firestore security rules require a verified email address.'
               : 'Your Google account is authenticated, but it is not on the authorized administrator list for this agency workspace.'}
           </p>
         </div>
@@ -59,11 +69,16 @@ export function AuthGate({ mode, userEmail, agencyName }: AuthGateProps) {
         {mode === 'unauthorized' && (
           <div className="mb-6 p-4 rounded-lg bg-red-500/10 border border-red-500/20 flex items-start gap-3">
             <ShieldAlert className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
-            <div className="text-sm">
+            <div className="text-sm min-w-0">
               <div className="font-medium text-red-300">Access Restricted</div>
-              <div className="text-slate-300 mt-1">
-                Signed in as <span className="font-mono text-xs">{userEmail}</span>. Contact the primary administrator to grant access.
+              <div className="text-slate-300 mt-1 break-all">
+                Signed in as <span className="font-mono text-xs">{userEmail || 'unknown'}</span>. Contact the primary administrator to grant access.
               </div>
+              {userUid && (
+                <div className="text-slate-400 mt-2 text-xs font-mono break-all">
+                  UID: {userUid}
+                </div>
+              )}
             </div>
           </div>
         )}

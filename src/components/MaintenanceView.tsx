@@ -1,4 +1,4 @@
-import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { collection, onSnapshot, orderBy, query, where } from 'firebase/firestore';
 import { MessageSquarePlus, Pencil, Plus, Trash2 } from 'lucide-react';
 import React, { useEffect, useMemo, useState } from 'react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase.ts';
@@ -27,6 +27,8 @@ interface MaintenanceViewProps {
   clients: ClientRecord[];
   currency: CurrencyCode;
   accentColor: string;
+  currentUserUid: string;
+  isPrimaryAdmin: boolean;
   onCreateSubscription: (input: SubscriptionInput) => Promise<void>;
   onUpdateSubscription: (id: string, input: SubscriptionInput) => Promise<void>;
   onDeleteSubscription: (id: string, clientName: string) => Promise<void>;
@@ -51,6 +53,8 @@ export function MaintenanceView({
   clients,
   currency,
   accentColor,
+  currentUserUid,
+  isPrimaryAdmin,
   onCreateSubscription,
   onUpdateSubscription,
   onDeleteSubscription,
@@ -60,6 +64,7 @@ export function MaintenanceView({
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<SubscriptionRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<SubscriptionRecord | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -89,21 +94,32 @@ export function MaintenanceView({
       return;
     }
     const path = `subscriptions/${activeSub.id}/updateRequests`;
-    const q = query(collection(db, 'subscriptions', activeSub.id, 'updateRequests'), orderBy('createdAt', 'desc'));
+    const q = isPrimaryAdmin
+      ? query(collection(db, 'subscriptions', activeSub.id, 'updateRequests'), orderBy('createdAt', 'desc'))
+      : query(
+          collection(db, 'subscriptions', activeSub.id, 'updateRequests'),
+          where('authorizedUids', 'array-contains', currentUserUid)
+        );
     const unsub = onSnapshot(
       q,
       (snap) => {
-        setRequests(
-          snap.docs.map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<UpdateRequestRecord, 'id'>),
-          }))
-        );
+        const docs = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<UpdateRequestRecord, 'id'>),
+        }));
+        if (!isPrimaryAdmin) {
+          docs.sort((a, b) => {
+            const ta = (a.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() ?? 0;
+            const tb = (b.createdAt as { toMillis?: () => number } | undefined)?.toMillis?.() ?? 0;
+            return tb - ta;
+          });
+        }
+        setRequests(docs);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, path)
     );
     return () => unsub();
-  }, [activeSub]);
+  }, [activeSub, currentUserUid, isPrimaryAdmin]);
 
   const summary = useMemo(() => {
     const activePlans = subscriptions.filter((s) => s.status === 'active');
@@ -301,7 +317,10 @@ export function MaintenanceView({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setDeleteTarget(sub)}
+                          onClick={() => {
+                            setDeleteError(null);
+                            setDeleteTarget(sub);
+                          }}
                           aria-label={`Delete ${sub.planName}`}
                           className="p-1.5 rounded-md text-slate-400 hover:text-red-400 hover:bg-red-500/10 cursor-pointer"
                         >
@@ -344,7 +363,9 @@ export function MaintenanceView({
             >
               <option value="">Select client...</option>
               {clients.map((c) => (
-                <option key={c.id} value={c.id}>{c.businessName}</option>
+                <option key={c.id} value={c.id}>
+                  {c.businessName}{c.status === 'archived' ? ' (Archived)' : ''}
+                </option>
               ))}
             </select>
           </div>
@@ -531,29 +552,49 @@ export function MaintenanceView({
         open={Boolean(deleteTarget)}
         title="Delete Maintenance Plan"
         maxWidthClass="max-w-md"
-        onClose={() => setDeleteTarget(null)}
+        onClose={() => {
+          setDeleteError(null);
+          setDeleteTarget(null);
+        }}
       >
+        {deleteError && (
+          <div className="mb-4 p-3 rounded-lg bg-red-500/10 border border-red-500/20 text-xs text-red-300">
+            {deleteError}
+          </div>
+        )}
         <p className="text-sm text-slate-300">
           Remove maintenance plan for <strong className="text-white">{deleteTarget?.clientName}</strong>?
         </p>
         <div className="mt-6 flex justify-end gap-3">
           <button
             type="button"
-            onClick={() => setDeleteTarget(null)}
+            onClick={() => {
+              setDeleteError(null);
+              setDeleteTarget(null);
+            }}
             className="px-4 py-2 rounded-lg text-xs font-medium text-slate-300 bg-white/[0.06] cursor-pointer"
           >
             Cancel
           </button>
           <button
             type="button"
+            disabled={submitting}
             onClick={async () => {
               if (!deleteTarget) return;
-              await onDeleteSubscription(deleteTarget.id, deleteTarget.clientName);
-              setDeleteTarget(null);
+              setDeleteError(null);
+              setSubmitting(true);
+              try {
+                await onDeleteSubscription(deleteTarget.id, deleteTarget.clientName);
+                setDeleteTarget(null);
+              } catch (err) {
+                setDeleteError(err instanceof Error ? err.message : 'Unable to delete maintenance plan.');
+              } finally {
+                setSubmitting(false);
+              }
             }}
             className="px-4 py-2 rounded-lg text-xs font-semibold bg-red-500 text-white cursor-pointer"
           >
-            Delete Plan
+            {submitting ? 'Deleting...' : 'Delete Plan'}
           </button>
         </div>
       </Modal>

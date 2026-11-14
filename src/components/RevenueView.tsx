@@ -57,6 +57,7 @@ export function RevenueView({
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<InvoiceRecord | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<InvoiceRecord | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -392,7 +393,10 @@ export function RevenueView({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setDeleteTarget(inv)}
+                          onClick={() => {
+                            setDeleteError(null);
+                            setDeleteTarget(inv);
+                          }}
                           aria-label={`Delete ${inv.invoiceNumber}`}
                           className="p-1.5 rounded-md text-slate-400 hover:text-red-400 hover:bg-red-500/10 cursor-pointer"
                         >
@@ -441,7 +445,9 @@ export function RevenueView({
               >
                 <option value="">Select client...</option>
                 {clients.map((c) => (
-                  <option key={c.id} value={c.id}>{c.businessName}</option>
+                  <option key={c.id} value={c.id}>
+                    {c.businessName}{c.status === 'archived' ? ' (Archived)' : ''}
+                  </option>
                 ))}
               </select>
             </div>
@@ -572,29 +578,49 @@ export function RevenueView({
         open={Boolean(deleteTarget)}
         title="Delete Invoice"
         maxWidthClass="max-w-md"
-        onClose={() => setDeleteTarget(null)}
+        onClose={() => {
+          setDeleteError(null);
+          setDeleteTarget(null);
+        }}
       >
+        {deleteError && (
+          <div className="mb-4 p-3 rounded-lg bg-red-500/10 border border-red-500/20 text-xs text-red-300">
+            {deleteError}
+          </div>
+        )}
         <p className="text-sm text-slate-300">
           Remove invoice <strong className="text-white font-mono">{deleteTarget?.invoiceNumber}</strong>?
         </p>
         <div className="mt-6 flex justify-end gap-3">
           <button
             type="button"
-            onClick={() => setDeleteTarget(null)}
+            onClick={() => {
+              setDeleteError(null);
+              setDeleteTarget(null);
+            }}
             className="px-4 py-2 rounded-lg text-xs font-medium text-slate-300 bg-white/[0.06] cursor-pointer"
           >
             Cancel
           </button>
           <button
             type="button"
+            disabled={submitting}
             onClick={async () => {
               if (!deleteTarget) return;
-              await onDeleteInvoice(deleteTarget.id, deleteTarget.invoiceNumber);
-              setDeleteTarget(null);
+              setDeleteError(null);
+              setSubmitting(true);
+              try {
+                await onDeleteInvoice(deleteTarget.id, deleteTarget.invoiceNumber);
+                setDeleteTarget(null);
+              } catch (err) {
+                setDeleteError(err instanceof Error ? err.message : 'Unable to delete invoice.');
+              } finally {
+                setSubmitting(false);
+              }
             }}
             className="px-4 py-2 rounded-lg text-xs font-semibold bg-red-500 text-white cursor-pointer"
           >
-            Delete Invoice
+            {submitting ? 'Deleting...' : 'Delete Invoice'}
           </button>
         </div>
       </Modal>

@@ -1,7 +1,7 @@
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
-import { collection, doc, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
+import { collection, doc, limit, onSnapshot, orderBy, query, where } from 'firebase/firestore';
 import { Menu, Plus } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AuthGate } from './components/AuthGate.tsx';
 import { ClientsView } from './components/ClientsView.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
@@ -14,6 +14,7 @@ import { TemplatesView } from './components/TemplatesView.tsx';
 import { auth, db, handleFirestoreError, OperationType } from './lib/firebase.ts';
 import {
   addAuthorizedAdmin,
+  archiveClient,
   assignTemplateToProject,
   createClient,
   createCustomTemplate,
@@ -21,11 +22,11 @@ import {
   createProject,
   createSubscription,
   createUpdateRequest,
-  deleteClient,
   deleteInvoice,
   deleteProject,
   deleteSubscription,
   ensureAdminAndBootstrap,
+  isBootstrappedAdminEmail,
   saveAgencySettings,
   seedSampleWorkspace,
   toggleAdminActive,
@@ -34,6 +35,7 @@ import {
   updateProject,
   updateSubscription,
   updateUpdateRequestStatus,
+  verifyAdminBackendSession,
 } from './services/firestoreService.ts';
 import type {
   ActivityLogRecord,
@@ -55,6 +57,21 @@ const SECTION_TITLES: Record<NavSection, string> = {
   maintenance: 'Maintenance Plans',
   settings: 'Settings',
 };
+
+function getTimestampMillis(ts: unknown): number {
+  if (ts && typeof ts === 'object' && 'toMillis' in ts) {
+    const fn = (ts as { toMillis?: () => number }).toMillis;
+    if (typeof fn === 'function') return fn.call(ts);
+  }
+  return 0;
+}
+
+function sortByCreatedAt<T extends { createdAt?: unknown }>(items: T[], dir: 'asc' | 'desc'): T[] {
+  return [...items].sort((a, b) => {
+    const diff = getTimestampMillis(a.createdAt) - getTimestampMillis(b.createdAt);
+    return dir === 'asc' ? diff : -diff;
+  });
+}
 
 export default function App() {
   const [authUser, setAuthUser] = useState<User | null>(null);
@@ -85,20 +102,60 @@ export default function App() {
   const accentColor = settings?.accentColor || '#D4AF37';
   const currency = settings?.defaultCurrency || 'USD';
   const invoicePrefix = settings?.invoicePrefix || 'INV-';
+  const isPrimaryAdmin = isBootstrappedAdminEmail(authUser?.email);
+
+  const authorizedUids = useMemo(() => {
+    const uidSet = new Set<string>();
+    if (authUser?.uid) uidSet.add(authUser.uid);
+    for (const uid of settings?.authorizedUids || []) {
+      if (uid) uidSet.add(uid);
+    }
+    for (const admin of admins) {
+      if (admin.active && admin.uid) uidSet.add(admin.uid);
+    }
+    return Array.from(uidSet).slice(0, 25);
+  }, [authUser?.uid, settings?.authorizedUids, admins]);
 
   useEffect(() => {
     document.title = `${agencyName} — Agency Operations`;
   }, [agencyName]);
 
   useEffect(() => {
+    let isActive = true;
+    let checkSeq = 0;
+
+    function clearWorkspaceData() {
+      setSettings(null);
+      setClients([]);
+      setProjects([]);
+      setTemplates([]);
+      setInvoices([]);
+      setSubscriptions([]);
+      setActivityLogs([]);
+      setAdmins([]);
+    }
+
     const unsub = onAuthStateChanged(auth, async (user) => {
+      const currentSeq = ++checkSeq;
+      if (!isActive) return;
+
       setAuthUser(user);
+      setIsAuthorizedAdmin(false);
       setAuthCheckError(null);
+
       if (!user) {
-        setIsAuthorizedAdmin(false);
+        clearWorkspaceData();
         setAuthReady(true);
         return;
       }
+
+      if (!user.emailVerified) {
+        clearWorkspaceData();
+        setAuthReady(true);
+        return;
+      }
+
+      setAuthReady(false);
 
       try {
         const res = await ensureAdminAndBootstrap({
@@ -107,19 +164,53 @@ export default function App() {
           displayName: user.displayName || 'Agency Admin',
           photoURL: user.photoURL || '',
         });
-        setIsAuthorizedAdmin(res.isAuthorizedAdmin);
+
+        if (!isActive || currentSeq !== checkSeq) return;
+
+        if (!res.isAuthorizedAdmin) {
+          clearWorkspaceData();
+          setIsAuthorizedAdmin(false);
+          return;
+        }
+
+        const backendSession = await verifyAdminBackendSession();
+        if (!isActive || currentSeq !== checkSeq) return;
+
+        if (backendSession.authorized !== true) {
+          clearWorkspaceData();
+          setIsAuthorizedAdmin(false);
+          if (backendSession.errorType !== 'unauthorized') {
+            setAuthCheckError(
+              backendSession.reason || 'Backend administrator session verification failed.'
+            );
+          }
+          return;
+        }
+
+        setIsAuthorizedAdmin(true);
       } catch (err) {
+        if (!isActive || currentSeq !== checkSeq) return;
+        clearWorkspaceData();
         setAuthCheckError(err instanceof Error ? err.message : 'Authorization failed.');
         setIsAuthorizedAdmin(false);
       } finally {
-        setAuthReady(true);
+        if (isActive && currentSeq === checkSeq) {
+          setAuthReady(true);
+        }
       }
     });
-    return () => unsub();
+
+    return () => {
+      isActive = false;
+      unsub();
+    };
   }, []);
 
   useEffect(() => {
     if (!authReady || !authUser || !isAuthorizedAdmin) return;
+
+    const uid = authUser.uid;
+    const primary = isBootstrappedAdminEmail(authUser.email);
 
     const unsubSettings = onSnapshot(
       doc(db, 'agencySettings', 'default'),
@@ -131,72 +222,114 @@ export default function App() {
       (err) => handleFirestoreError(err, OperationType.GET, 'agencySettings/default')
     );
 
+    const clientsQ = primary
+      ? query(collection(db, 'clients'), orderBy('createdAt', 'desc'))
+      : query(collection(db, 'clients'), where('authorizedUids', 'array-contains', uid));
+
     const unsubClients = onSnapshot(
-      query(collection(db, 'clients'), orderBy('createdAt', 'desc')),
+      clientsQ,
       (snap) => {
-        setClients(
-          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ClientRecord, 'id'>) }))
-        );
+        const docs = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<ClientRecord, 'id'>),
+        }));
+        setClients(primary ? docs : sortByCreatedAt(docs, 'desc'));
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'clients')
     );
 
+    const projectsQ = primary
+      ? query(collection(db, 'projects'), orderBy('createdAt', 'desc'))
+      : query(collection(db, 'projects'), where('authorizedUids', 'array-contains', uid));
+
     const unsubProjects = onSnapshot(
-      query(collection(db, 'projects'), orderBy('createdAt', 'desc')),
+      projectsQ,
       (snap) => {
-        setProjects(
-          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ProjectRecord, 'id'>) }))
-        );
+        const docs = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<ProjectRecord, 'id'>),
+        }));
+        setProjects(primary ? docs : sortByCreatedAt(docs, 'desc'));
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'projects')
     );
 
+    const templatesQ = primary
+      ? query(collection(db, 'templates'), orderBy('createdAt', 'asc'))
+      : query(collection(db, 'templates'), where('authorizedUids', 'array-contains', uid));
+
     const unsubTemplates = onSnapshot(
-      query(collection(db, 'templates'), orderBy('createdAt', 'asc')),
+      templatesQ,
       (snap) => {
-        setTemplates(
-          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TemplateRecord, 'id'>) }))
-        );
+        const docs = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<TemplateRecord, 'id'>),
+        }));
+        setTemplates(primary ? docs : sortByCreatedAt(docs, 'asc'));
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'templates')
     );
 
+    const invoicesQ = primary
+      ? query(collection(db, 'invoices'), orderBy('createdAt', 'desc'))
+      : query(collection(db, 'invoices'), where('authorizedUids', 'array-contains', uid));
+
     const unsubInvoices = onSnapshot(
-      query(collection(db, 'invoices'), orderBy('createdAt', 'desc')),
+      invoicesQ,
       (snap) => {
-        setInvoices(
-          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<InvoiceRecord, 'id'>) }))
-        );
+        const docs = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<InvoiceRecord, 'id'>),
+        }));
+        setInvoices(primary ? docs : sortByCreatedAt(docs, 'desc'));
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'invoices')
     );
 
+    const subsQ = primary
+      ? query(collection(db, 'subscriptions'), orderBy('createdAt', 'desc'))
+      : query(collection(db, 'subscriptions'), where('authorizedUids', 'array-contains', uid));
+
     const unsubSubs = onSnapshot(
-      query(collection(db, 'subscriptions'), orderBy('createdAt', 'desc')),
+      subsQ,
       (snap) => {
-        setSubscriptions(
-          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<SubscriptionRecord, 'id'>) }))
-        );
+        const docs = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<SubscriptionRecord, 'id'>),
+        }));
+        setSubscriptions(primary ? docs : sortByCreatedAt(docs, 'desc'));
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'subscriptions')
     );
 
+    const logsQ = primary
+      ? query(collection(db, 'activityLogs'), orderBy('createdAt', 'desc'), limit(25))
+      : query(collection(db, 'activityLogs'), where('authorizedUids', 'array-contains', uid));
+
     const unsubLogs = onSnapshot(
-      query(collection(db, 'activityLogs'), orderBy('createdAt', 'desc'), limit(25)),
+      logsQ,
       (snap) => {
-        setActivityLogs(
-          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ActivityLogRecord, 'id'>) }))
-        );
+        const docs = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<ActivityLogRecord, 'id'>),
+        }));
+        setActivityLogs(primary ? docs : sortByCreatedAt(docs, 'desc').slice(0, 25));
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'activityLogs')
     );
 
+    const adminsQ = primary
+      ? query(collection(db, 'admins'), orderBy('createdAt', 'asc'))
+      : query(collection(db, 'admins'), where('uid', '==', uid));
+
     const unsubAdmins = onSnapshot(
-      query(collection(db, 'admins'), orderBy('createdAt', 'asc')),
+      adminsQ,
       (snap) => {
-        setAdmins(
-          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<AdminRecord, 'id'>) }))
-        );
+        const docs = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<AdminRecord, 'id'>),
+        }));
+        setAdmins(primary ? docs : sortByCreatedAt(docs, 'asc'));
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'admins')
     );
@@ -244,7 +377,15 @@ export default function App() {
   }
 
   if (!isAuthorizedAdmin) {
-    return <AuthGate mode="unauthorized" userEmail={authUser.email} agencyName={agencyName} />;
+    return (
+      <AuthGate
+        mode="unauthorized"
+        userEmail={authUser.email}
+        userUid={authUser.uid}
+        unverifiedEmail={!authUser.emailVerified}
+        agencyName={agencyName}
+      />
+    );
   }
 
   const actorEmail = authUser.email || 'admin@agency';
@@ -329,22 +470,25 @@ export default function App() {
                 setSection('projects');
                 setOpenProjectCreate(true);
               }}
-              onSeedSampleWorkspace={() => seedSampleWorkspace(ownerId, actorEmail)}
+              onSeedSampleWorkspace={() => seedSampleWorkspace(ownerId, actorEmail, authorizedUids)}
             />
           )}
 
           {section === 'clients' && (
             <ClientsView
               clients={clients}
+              projects={projects}
+              invoices={invoices}
+              subscriptions={subscriptions}
               accentColor={accentColor}
               onCreateClient={async (input) => {
-                await createClient(ownerId, actorEmail, input);
+                await createClient(ownerId, actorEmail, input, authorizedUids);
               }}
               onUpdateClient={async (id, input) => {
-                await updateClient(ownerId, actorEmail, id, input);
+                await updateClient(ownerId, actorEmail, id, input, authorizedUids);
               }}
-              onDeleteClient={async (id, name) => {
-                await deleteClient(ownerId, actorEmail, id, name);
+              onArchiveClient={async (client) => {
+                await archiveClient(ownerId, actorEmail, client, authorizedUids);
               }}
               onStartProjectForClient={(client) => {
                 setPreselectedClient(client);
@@ -365,13 +509,13 @@ export default function App() {
               currency={currency}
               accentColor={accentColor}
               onCreateProject={async (input) => {
-                await createProject(ownerId, actorEmail, input);
+                await createProject(ownerId, actorEmail, input, authorizedUids);
               }}
               onUpdateProject={async (id, input) => {
-                await updateProject(ownerId, actorEmail, id, input);
+                await updateProject(ownerId, actorEmail, id, input, authorizedUids);
               }}
               onDeleteProject={async (id, title) => {
-                await deleteProject(ownerId, actorEmail, id, title);
+                await deleteProject(ownerId, actorEmail, id, title, authorizedUids);
               }}
               preselectedClient={preselectedClient}
               preselectedTemplate={preselectedTemplate}
@@ -393,6 +537,7 @@ export default function App() {
               onAssignToExistingProject={async (project, template) => {
                 await assignTemplateToProject({
                   ownerId,
+                  authorizedUids,
                   actorEmail,
                   projectId: project.id,
                   projectTitle: project.title,
@@ -407,7 +552,7 @@ export default function App() {
                 setOpenProjectCreate(true);
               }}
               onCreateCustomTemplate={async (input) => {
-                await createCustomTemplate(ownerId, actorEmail, input);
+                await createCustomTemplate(ownerId, actorEmail, input, authorizedUids);
               }}
             />
           )}
@@ -422,13 +567,13 @@ export default function App() {
               invoicePrefix={invoicePrefix}
               accentColor={accentColor}
               onCreateInvoice={async (input) => {
-                await createInvoice(ownerId, actorEmail, input);
+                await createInvoice(ownerId, actorEmail, input, authorizedUids);
               }}
               onUpdateInvoice={async (id, input) => {
-                await updateInvoice(ownerId, actorEmail, id, input);
+                await updateInvoice(ownerId, actorEmail, id, input, authorizedUids);
               }}
               onDeleteInvoice={async (id, num) => {
-                await deleteInvoice(ownerId, actorEmail, id, num);
+                await deleteInvoice(ownerId, actorEmail, id, num, authorizedUids);
               }}
             />
           )}
@@ -439,21 +584,24 @@ export default function App() {
               clients={clients}
               currency={currency}
               accentColor={accentColor}
+              currentUserUid={ownerId}
+              isPrimaryAdmin={isPrimaryAdmin}
               onCreateSubscription={async (input) => {
-                await createSubscription(ownerId, actorEmail, input);
+                await createSubscription(ownerId, actorEmail, input, authorizedUids);
               }}
               onUpdateSubscription={async (id, input) => {
-                await updateSubscription(ownerId, actorEmail, id, input);
+                await updateSubscription(ownerId, actorEmail, id, input, authorizedUids);
               }}
               onDeleteSubscription={async (id, clientName) => {
-                await deleteSubscription(ownerId, actorEmail, id, clientName);
+                await deleteSubscription(ownerId, actorEmail, id, clientName, authorizedUids);
               }}
               onCreateUpdateRequest={async (input) => {
-                await createUpdateRequest(ownerId, actorEmail, input);
+                await createUpdateRequest(ownerId, actorEmail, input, authorizedUids);
               }}
               onUpdateRequestStatus={async (params) => {
                 await updateUpdateRequestStatus({
                   ownerId,
+                  authorizedUids,
                   actorEmail,
                   ...params,
                 });
@@ -470,11 +618,12 @@ export default function App() {
                 email: actorEmail,
                 displayName: authUser.displayName || 'Administrator',
               }}
-              onSaveSettings={(input) => saveAgencySettings(ownerId, actorEmail, input)}
+              onSaveSettings={(input) => saveAgencySettings(ownerId, actorEmail, input, authorizedUids)}
               onAddAdmin={(params) =>
                 addAuthorizedAdmin({
                   actorUid: ownerId,
                   actorEmail,
+                  currentAuthorizedUids: authorizedUids,
                   ...params,
                 })
               }
@@ -486,6 +635,7 @@ export default function App() {
                   displayName: admin.displayName,
                   email: admin.email,
                   active: !admin.active,
+                  currentAuthorizedUids: authorizedUids,
                 })
               }
             />

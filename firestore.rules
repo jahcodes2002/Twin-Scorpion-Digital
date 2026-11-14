@@ -41,6 +41,18 @@ service cloud.firestore {
       );
     }
 
+    function isValidAuthorizedUids(data) {
+      return !data.keys().hasAny(['authorizedUids']) || (
+        data.authorizedUids is list &&
+        data.authorizedUids.size() <= 25 &&
+        (data.authorizedUids.size() == 0 || (
+          data.authorizedUids[0] is string &&
+          data.authorizedUids[0].size() >= 1 &&
+          data.authorizedUids[0].size() <= 128
+        ))
+      );
+    }
+
     // Validation Blueprints
     function isValidUser(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'photoURL', 'active', 'createdAt', 'updatedAt']) &&
@@ -70,8 +82,9 @@ service cloud.firestore {
 
     function isValidAgencySettings(data) {
       return data.keys().hasAll(['ownerId', 'agencyName', 'tagline', 'supportEmail', 'phone', 'website', 'address', 'accentColor', 'defaultCurrency', 'invoicePrefix', 'updatedAt']) &&
-        data.keys().hasOnly(['ownerId', 'agencyName', 'tagline', 'supportEmail', 'phone', 'website', 'address', 'accentColor', 'defaultCurrency', 'invoicePrefix', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'authorizedUids', 'agencyName', 'tagline', 'supportEmail', 'phone', 'website', 'address', 'accentColor', 'defaultCurrency', 'invoicePrefix', 'updatedAt']) &&
         isValidId(data.ownerId) &&
+        isValidAuthorizedUids(data) &&
         data.agencyName is string && data.agencyName.size() >= 1 && data.agencyName.size() <= 120 &&
         data.tagline is string && data.tagline.size() <= 200 &&
         data.supportEmail is string && data.supportEmail.size() <= 200 &&
@@ -86,8 +99,9 @@ service cloud.firestore {
 
     function isValidClient(data) {
       return data.keys().hasAll(['ownerId', 'businessName', 'industry', 'contactPerson', 'email', 'phone', 'address', 'domain', 'notes', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['ownerId', 'businessName', 'industry', 'contactPerson', 'email', 'phone', 'address', 'domain', 'notes', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'authorizedUids', 'businessName', 'industry', 'contactPerson', 'email', 'phone', 'address', 'domain', 'notes', 'status', 'createdAt', 'updatedAt']) &&
         isValidId(data.ownerId) &&
+        isValidAuthorizedUids(data) &&
         data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 140 &&
         data.industry is string && data.industry.size() >= 1 && data.industry.size() <= 80 &&
         data.contactPerson is string && data.contactPerson.size() >= 1 && data.contactPerson.size() <= 120 &&
@@ -103,8 +117,9 @@ service cloud.firestore {
 
     function isValidTemplate(data) {
       return data.keys().hasAll(['ownerId', 'name', 'category', 'description', 'thumbnailUrl', 'demoHeadline', 'demoSubheadline', 'primaryColor', 'features', 'isBuiltIn', 'usageCount', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['ownerId', 'name', 'category', 'description', 'thumbnailUrl', 'demoHeadline', 'demoSubheadline', 'primaryColor', 'features', 'isBuiltIn', 'usageCount', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'authorizedUids', 'name', 'category', 'description', 'thumbnailUrl', 'demoHeadline', 'demoSubheadline', 'primaryColor', 'features', 'isBuiltIn', 'usageCount', 'createdAt', 'updatedAt']) &&
         isValidId(data.ownerId) &&
+        isValidAuthorizedUids(data) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
         data.category in ['barbershops', 'restaurants', 'cleaning', 'auto_repair', 'salons', 'small_business'] &&
         data.description is string && data.description.size() >= 1 && data.description.size() <= 600 &&
@@ -122,8 +137,9 @@ service cloud.firestore {
 
     function isValidProject(data) {
       return data.keys().hasAll(['ownerId', 'clientId', 'clientName', 'title', 'websiteType', 'deadline', 'status', 'budget', 'progress', 'templateId', 'templateName', 'liveUrl', 'notes', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['ownerId', 'clientId', 'clientName', 'title', 'websiteType', 'deadline', 'status', 'budget', 'progress', 'templateId', 'templateName', 'liveUrl', 'notes', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'authorizedUids', 'clientId', 'clientName', 'title', 'websiteType', 'deadline', 'status', 'budget', 'progress', 'templateId', 'templateName', 'liveUrl', 'notes', 'createdAt', 'updatedAt']) &&
         isValidId(data.ownerId) &&
+        isValidAuthorizedUids(data) &&
         isValidId(data.clientId) &&
         data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 140 &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
@@ -142,8 +158,9 @@ service cloud.firestore {
 
     function isValidInvoice(data) {
       return data.keys().hasAll(['ownerId', 'clientId', 'clientName', 'projectId', 'invoiceNumber', 'category', 'description', 'amount', 'status', 'dueDate', 'paidDate', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['ownerId', 'clientId', 'clientName', 'projectId', 'invoiceNumber', 'category', 'description', 'amount', 'status', 'dueDate', 'paidDate', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'authorizedUids', 'clientId', 'clientName', 'projectId', 'invoiceNumber', 'category', 'description', 'amount', 'status', 'dueDate', 'paidDate', 'createdAt', 'updatedAt']) &&
         isValidId(data.ownerId) &&
+        isValidAuthorizedUids(data) &&
         isValidId(data.clientId) &&
         data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 140 &&
         data.projectId is string && data.projectId.size() <= 128 &&
@@ -160,8 +177,9 @@ service cloud.firestore {
 
     function isValidSubscription(data) {
       return data.keys().hasAll(['ownerId', 'clientId', 'clientName', 'planName', 'monthlyAmount', 'renewalDate', 'status', 'updateRequestsCount', 'lastUpdateNote', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['ownerId', 'clientId', 'clientName', 'planName', 'monthlyAmount', 'renewalDate', 'status', 'updateRequestsCount', 'lastUpdateNote', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'authorizedUids', 'clientId', 'clientName', 'planName', 'monthlyAmount', 'renewalDate', 'status', 'updateRequestsCount', 'lastUpdateNote', 'createdAt', 'updatedAt']) &&
         isValidId(data.ownerId) &&
+        isValidAuthorizedUids(data) &&
         isValidId(data.clientId) &&
         data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 140 &&
         data.planName is string && data.planName.size() >= 1 && data.planName.size() <= 100 &&
@@ -176,8 +194,9 @@ service cloud.firestore {
 
     function isValidUpdateRequest(data) {
       return data.keys().hasAll(['ownerId', 'subscriptionId', 'title', 'details', 'priority', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['ownerId', 'subscriptionId', 'title', 'details', 'priority', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'authorizedUids', 'subscriptionId', 'title', 'details', 'priority', 'status', 'createdAt', 'updatedAt']) &&
         isValidId(data.ownerId) &&
+        isValidAuthorizedUids(data) &&
         isValidId(data.subscriptionId) &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
         data.details is string && data.details.size() >= 1 && data.details.size() <= 1500 &&
@@ -189,8 +208,9 @@ service cloud.firestore {
 
     function isValidActivityLog(data) {
       return data.keys().hasAll(['ownerId', 'actorEmail', 'action', 'entityType', 'entityId', 'summary', 'createdAt']) &&
-        data.keys().hasOnly(['ownerId', 'actorEmail', 'action', 'entityType', 'entityId', 'summary', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'authorizedUids', 'actorEmail', 'action', 'entityType', 'entityId', 'summary', 'createdAt']) &&
         isValidId(data.ownerId) &&
+        isValidAuthorizedUids(data) &&
         data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 200 &&
         data.action is string && data.action.size() >= 1 && data.action.size() <= 60 &&
         data.entityType in ['client', 'project', 'template', 'invoice', 'subscription', 'settings', 'auth'] &&
@@ -202,7 +222,7 @@ service cloud.firestore {
     // Users Collection (PII isolated strictly to owner or verified agency admin)
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isSignedIn() && (request.auth.token.email == 'edegraffenreid10@gmail.com' || resource.data.uid == request.auth.uid);
+      allow list: if isSignedIn() && (isBootstrappedAdmin() || resource.data.uid == request.auth.uid);
       allow create: if isValidId(userId) &&
         isSignedIn() &&
         isValidUser(incoming()) &&
@@ -226,7 +246,7 @@ service cloud.firestore {
     // Admins Allowlist Collection (Only existing verified admins can manage)
     match /admins/{adminId} {
       allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
-      allow list: if isSignedIn() && (request.auth.token.email == 'edegraffenreid10@gmail.com' || resource.data.uid == request.auth.uid);
+      allow list: if isAdmin() && (isBootstrappedAdmin() || resource.data.uid == request.auth.uid);
       allow create: if isValidId(adminId) &&
         isAdmin() &&
         isValidAdmin(incoming()) &&
@@ -257,15 +277,21 @@ service cloud.firestore {
         isAdmin() &&
         isValidAgencySettings(incoming()) &&
         incoming().ownerId == existing().ownerId &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['agencyName', 'tagline', 'supportEmail', 'phone', 'website', 'address', 'accentColor', 'defaultCurrency', 'invoicePrefix', 'updatedAt']);
+        incoming().updatedAt == request.time && (
+          (incoming().diff(existing()).affectedKeys().hasOnly(['agencyName', 'tagline', 'supportEmail', 'phone', 'website', 'address', 'accentColor', 'defaultCurrency', 'invoicePrefix', 'updatedAt'])) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['authorizedUids', 'updatedAt']))
+        );
       allow delete: if false;
     }
 
     // Clients Collection
     match /clients/{clientId} {
       allow get: if isValidId(clientId) && isAdmin();
-      allow list: if isSignedIn() && (request.auth.token.email == 'edegraffenreid10@gmail.com' || resource.data.ownerId == request.auth.uid);
+      allow list: if isAdmin() && (
+        isBootstrappedAdmin() ||
+        resource.data.ownerId == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedUids
+      );
       allow create: if isValidId(clientId) &&
         isAdmin() &&
         isValidClient(incoming()) &&
@@ -279,15 +305,21 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           (incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'industry', 'contactPerson', 'email', 'phone', 'address', 'domain', 'notes', 'status', 'updatedAt'])) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['authorizedUids', 'updatedAt']))
         );
-      allow delete: if isValidId(clientId) && isAdmin();
+      // Direct client SDK deletion is disabled; archive clients or use the protected backend admin endpoint.
+      allow delete: if false;
     }
 
     // Templates Collection
     match /templates/{templateId} {
       allow get: if isValidId(templateId) && isAdmin();
-      allow list: if isSignedIn() && (request.auth.token.email == 'edegraffenreid10@gmail.com' || resource.data.ownerId == request.auth.uid);
+      allow list: if isAdmin() && (
+        isBootstrappedAdmin() ||
+        resource.data.ownerId == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedUids
+      );
       allow create: if isValidId(templateId) &&
         isAdmin() &&
         isValidTemplate(incoming()) &&
@@ -301,7 +333,9 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
           (incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'description', 'thumbnailUrl', 'demoHeadline', 'demoSubheadline', 'primaryColor', 'features', 'updatedAt'])) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'updatedAt']))
+          (incoming().diff(existing()).affectedKeys().hasOnly(['thumbnailUrl', 'updatedAt'])) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'updatedAt'])) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['authorizedUids', 'updatedAt']))
         );
       allow delete: if isValidId(templateId) && isAdmin();
     }
@@ -309,7 +343,11 @@ service cloud.firestore {
     // Projects Collection
     match /projects/{projectId} {
       allow get: if isValidId(projectId) && isAdmin();
-      allow list: if isSignedIn() && (request.auth.token.email == 'edegraffenreid10@gmail.com' || resource.data.ownerId == request.auth.uid);
+      allow list: if isAdmin() && (
+        isBootstrappedAdmin() ||
+        resource.data.ownerId == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedUids
+      );
       allow create: if isValidId(projectId) &&
         isAdmin() &&
         isValidProject(incoming()) &&
@@ -323,10 +361,12 @@ service cloud.firestore {
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        (existing().status != 'completed' || isAdmin()) && (
+        (existing().status != 'completed' || isAdmin()) &&
+        (incoming().clientId == existing().clientId || exists(/databases/$(database)/documents/clients/$(incoming().clientId))) && (
           (incoming().diff(existing()).affectedKeys().hasOnly(['clientId', 'clientName', 'title', 'websiteType', 'deadline', 'status', 'budget', 'progress', 'templateId', 'templateName', 'liveUrl', 'notes', 'updatedAt'])) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['templateId', 'templateName', 'updatedAt'])) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progress', 'updatedAt']))
+          (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progress', 'updatedAt'])) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['authorizedUids', 'updatedAt']))
         );
       allow delete: if isValidId(projectId) && isAdmin();
     }
@@ -334,7 +374,11 @@ service cloud.firestore {
     // Invoices Collection (No card fields permitted)
     match /invoices/{invoiceId} {
       allow get: if isValidId(invoiceId) && isAdmin();
-      allow list: if isSignedIn() && (request.auth.token.email == 'edegraffenreid10@gmail.com' || resource.data.ownerId == request.auth.uid);
+      allow list: if isAdmin() && (
+        isBootstrappedAdmin() ||
+        resource.data.ownerId == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedUids
+      );
       allow create: if isValidId(invoiceId) &&
         isAdmin() &&
         isValidInvoice(incoming()) &&
@@ -348,9 +392,11 @@ service cloud.firestore {
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        (existing().status != 'cancelled' || isAdmin()) && (
+        (existing().status != 'cancelled' || isAdmin()) &&
+        (incoming().clientId == existing().clientId || exists(/databases/$(database)/documents/clients/$(incoming().clientId))) && (
           (incoming().diff(existing()).affectedKeys().hasOnly(['clientId', 'clientName', 'projectId', 'invoiceNumber', 'category', 'description', 'amount', 'status', 'dueDate', 'paidDate', 'updatedAt'])) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paidDate', 'updatedAt']))
+          (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paidDate', 'updatedAt'])) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['authorizedUids', 'updatedAt']))
         );
       allow delete: if isValidId(invoiceId) && isAdmin();
     }
@@ -358,7 +404,11 @@ service cloud.firestore {
     // Subscriptions Collection
     match /subscriptions/{subscriptionId} {
       allow get: if isValidId(subscriptionId) && isAdmin();
-      allow list: if isSignedIn() && (request.auth.token.email == 'edegraffenreid10@gmail.com' || resource.data.ownerId == request.auth.uid);
+      allow list: if isAdmin() && (
+        isBootstrappedAdmin() ||
+        resource.data.ownerId == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedUids
+      );
       allow create: if isValidId(subscriptionId) &&
         isAdmin() &&
         isValidSubscription(incoming()) &&
@@ -372,16 +422,22 @@ service cloud.firestore {
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        (existing().status != 'cancelled' || isAdmin()) && (
+        (existing().status != 'cancelled' || isAdmin()) &&
+        (incoming().clientId == existing().clientId || exists(/databases/$(database)/documents/clients/$(incoming().clientId))) && (
           (incoming().diff(existing()).affectedKeys().hasOnly(['clientId', 'clientName', 'planName', 'monthlyAmount', 'renewalDate', 'status', 'updateRequestsCount', 'lastUpdateNote', 'updatedAt'])) ||
-          (incoming().diff(existing()).affectedKeys().hasOnly(['updateRequestsCount', 'lastUpdateNote', 'updatedAt']))
+          (incoming().diff(existing()).affectedKeys().hasOnly(['updateRequestsCount', 'lastUpdateNote', 'updatedAt'])) ||
+          (incoming().diff(existing()).affectedKeys().hasOnly(['authorizedUids', 'updatedAt']))
         );
       allow delete: if isValidId(subscriptionId) && isAdmin();
 
       // Master Gate Subcollection: Maintenance Update Requests
       match /updateRequests/{requestId} {
         allow get: if isValidId(subscriptionId) && isValidId(requestId) && isAdmin();
-        allow list: if isSignedIn() && (request.auth.token.email == 'edegraffenreid10@gmail.com' || resource.data.ownerId == request.auth.uid);
+        allow list: if isAdmin() && (
+          isBootstrappedAdmin() ||
+          resource.data.ownerId == request.auth.uid ||
+          request.auth.uid in resource.data.authorizedUids
+        );
         allow create: if isValidId(subscriptionId) && isValidId(requestId) &&
           isAdmin() &&
           isValidUpdateRequest(incoming()) &&
@@ -397,8 +453,10 @@ service cloud.firestore {
           incoming().subscriptionId == existing().subscriptionId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          (existing().status != 'completed' || isAdmin()) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'details', 'priority', 'status', 'updatedAt']);
+          (existing().status != 'completed' || isAdmin()) && (
+            (incoming().diff(existing()).affectedKeys().hasOnly(['title', 'details', 'priority', 'status', 'updatedAt'])) ||
+            (incoming().diff(existing()).affectedKeys().hasOnly(['authorizedUids', 'updatedAt']))
+          );
         allow delete: if isValidId(subscriptionId) && isValidId(requestId) && isAdmin();
       }
     }
@@ -406,7 +464,11 @@ service cloud.firestore {
     // Activity Logs Collection (Immutable audit records)
     match /activityLogs/{logId} {
       allow get: if isValidId(logId) && isAdmin();
-      allow list: if isSignedIn() && (request.auth.token.email == 'edegraffenreid10@gmail.com' || resource.data.ownerId == request.auth.uid);
+      allow list: if isAdmin() && (
+        isBootstrappedAdmin() ||
+        resource.data.ownerId == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedUids
+      );
       allow create: if isValidId(logId) &&
         isAdmin() &&
         isValidActivityLog(incoming()) &&
