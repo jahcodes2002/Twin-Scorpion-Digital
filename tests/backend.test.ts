@@ -1373,4 +1373,37 @@ describe('Express JSON Error Handling & Brand Metadata Suite', () => {
       true
     );
   });
+
+  it('targets the named application Firestore database in emulator rules tests and keeps CI read-only', () => {
+    const appletConfig = JSON.parse(fs.readFileSync(path.resolve('firebase-applet-config.json'), 'utf8')) as {
+      projectId: string;
+      firestoreDatabaseId: string;
+    };
+    const firebaseJson = JSON.parse(fs.readFileSync(path.resolve('firebase.json'), 'utf8')) as {
+      firestore?: { database?: string; rules?: string };
+    };
+    const rulesTestSource = fs.readFileSync(path.resolve('firestore.rules.test.ts'), 'utf8');
+    const workflowYaml = fs.readFileSync(
+      path.resolve('.github', 'workflows', 'firestore-rules-test.yml'),
+      'utf8'
+    );
+
+    assert.equal(firebaseJson.firestore?.database, appletConfig.firestoreDatabaseId);
+    assert.equal(firebaseJson.firestore?.rules, 'firestore.rules');
+
+    // Must NOT rely on @firebase/rules-unit-testing v6 compat methods hardcoded to (default)
+    assert.equal(rulesTestSource.includes('ctx.firestore('), false);
+    assert.equal(rulesTestSource.includes('testEnv.clearFirestore('), false);
+
+    // Must explicitly target appletConfig.firestoreDatabaseId with modular SDK & Admin SDK + emulator guard
+    assert.equal(rulesTestSource.includes('getFirestore(app, DATABASE_ID)'), true);
+    assert.equal(rulesTestSource.includes('getAdminFirestore(adminApp, DATABASE_ID)'), true);
+    assert.equal(rulesTestSource.includes('connectFirestoreEmulator('), true);
+    assert.equal(rulesTestSource.includes('FIRESTORE_EMULATOR_HOST'), true);
+
+    // CI workflow must remain read-only and never deploy rules
+    assert.match(workflowYaml, /permissions:\s*\n\s*contents:\s*read/);
+    assert.equal(/\bfirebase\s+deploy\b/i.test(workflowYaml), false);
+  });
 });
+
