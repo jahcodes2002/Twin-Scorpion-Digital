@@ -1,0 +1,232 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated user profile record with strict RBAC isolation.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "member"] },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "photoURL", "active", "createdAt", "updatedAt"]
+    },
+    "Admin": {
+      "title": "Admin",
+      "description": "Authorized agency administrator allowlist record keyed by UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin"] },
+        "active": { "type": "boolean" },
+        "addedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "active", "addedBy", "createdAt", "updatedAt"]
+    },
+    "AgencySettings": {
+      "title": "AgencySettings",
+      "description": "Agency profile, branding, and operational defaults.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "agencyName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "supportEmail": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "website": { "type": "string", "maxLength": 200 },
+        "address": { "type": "string", "maxLength": 240 },
+        "accentColor": { "type": "string", "minLength": 4, "maxLength": 20, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "defaultCurrency": { "type": "string", "enum": ["USD", "CAD", "GBP", "EUR", "AUD"] },
+        "invoicePrefix": { "type": "string", "minLength": 1, "maxLength": 12 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "agencyName", "tagline", "supportEmail", "phone", "website", "address", "accentColor", "defaultCurrency", "invoicePrefix", "updatedAt"]
+    },
+    "Client": {
+      "title": "Client",
+      "description": "Small business client managed by the agency.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "industry": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "contactPerson": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 240 },
+        "domain": { "type": "string", "maxLength": 180 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["lead", "active", "paused", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "businessName", "industry", "contactPerson", "email", "phone", "address", "domain", "notes", "status", "createdAt", "updatedAt"]
+    },
+    "Template": {
+      "title": "Template",
+      "description": "Reusable industry website template ready for preview and client project assignment.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["barbershops", "restaurants", "cleaning", "auto_repair", "salons", "small_business"] },
+        "description": { "type": "string", "minLength": 1, "maxLength": 600 },
+        "thumbnailUrl": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "demoHeadline": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "demoSubheadline": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "primaryColor": { "type": "string", "minLength": 4, "maxLength": 20, "pattern": "^#[0-9a-fA-F]{6}$" },
+        "features": { "type": "array" },
+        "isBuiltIn": { "type": "boolean" },
+        "usageCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "category", "description", "thumbnailUrl", "demoHeadline", "demoSubheadline", "primaryColor", "features", "isBuiltIn", "usageCount", "createdAt", "updatedAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "Client website build or redesign project.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "websiteType": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "deadline": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "status": { "type": "string", "enum": ["discovery", "design", "development", "review", "completed", "on_hold"] },
+        "budget": { "type": "number" },
+        "progress": { "type": "number" },
+        "templateId": { "type": "string", "maxLength": 128 },
+        "templateName": { "type": "string", "maxLength": 120 },
+        "liveUrl": { "type": "string", "maxLength": 300 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "clientId", "clientName", "title", "websiteType", "deadline", "status", "budget", "progress", "templateId", "templateName", "liveUrl", "notes", "createdAt", "updatedAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Agency billing invoice for website sales or maintenance (no payment card details stored).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "invoiceNumber": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "category": { "type": "string", "enum": ["website_sale", "maintenance", "addon"] },
+        "description": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "pending", "paid", "overdue", "cancelled"] },
+        "dueDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "paidDate": { "type": "string", "maxLength": 10 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "clientId", "clientName", "projectId", "invoiceNumber", "category", "description", "amount", "status", "dueDate", "paidDate", "createdAt", "updatedAt"]
+    },
+    "Subscription": {
+      "title": "Subscription",
+      "description": "Monthly website care and maintenance retainer subscription.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "planName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "monthlyAmount": { "type": "number" },
+        "renewalDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "status": { "type": "string", "enum": ["active", "paused", "cancelled", "past_due"] },
+        "updateRequestsCount": { "type": "number" },
+        "lastUpdateNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "clientId", "clientName", "planName", "monthlyAmount", "renewalDate", "status", "updateRequestsCount", "lastUpdateNote", "createdAt", "updatedAt"]
+    },
+    "UpdateRequest": {
+      "title": "UpdateRequest",
+      "description": "Client maintenance update request scoped under a maintenance subscription.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subscriptionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "details": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "priority": { "type": "string", "enum": ["low", "normal", "urgent"] },
+        "status": { "type": "string", "enum": ["open", "in_progress", "completed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "subscriptionId", "title", "details", "priority", "status", "createdAt", "updatedAt"]
+    },
+    "ActivityLog": {
+      "title": "ActivityLog",
+      "description": "Audit trail of agency actions across clients, projects, templates, invoices, and subscriptions.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "entityType": { "type": "string", "enum": ["client", "project", "template", "invoice", "subscription", "settings", "auth"] },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "actorEmail", "action", "entityType", "entityId", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Authenticated user accounts; PII isolated strictly to owner or verified agency admins."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Authorized agency administrator allowlist documents keyed by Firebase Auth UID."
+    },
+    "/agencySettings/{settingId}": {
+      "schema": { "$ref": "#/entities/AgencySettings" },
+      "description": "Agency profile and branding settings (default document)."
+    },
+    "/clients/{clientId}": {
+      "schema": { "$ref": "#/entities/Client" },
+      "description": "Small business client directory records."
+    },
+    "/templates/{templateId}": {
+      "schema": { "$ref": "#/entities/Template" },
+      "description": "Reusable website template catalog for small business verticals."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "Active and completed client website projects."
+    },
+    "/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Client invoices for website builds and maintenance retainers."
+    },
+    "/subscriptions/{subscriptionId}": {
+      "schema": { "$ref": "#/entities/Subscription" },
+      "description": "Recurring monthly website maintenance subscriptions."
+    },
+    "/subscriptions/{subscriptionId}/updateRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/UpdateRequest" },
+      "description": "Maintenance update requests tied to a parent subscription."
+    },
+    "/activityLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ActivityLog" },
+      "description": "Recent agency activity audit log."
+    }
+  }
+}

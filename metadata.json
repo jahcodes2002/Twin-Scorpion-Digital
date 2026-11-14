@@ -1,0 +1,6 @@
+{
+  "name": "Meridian Digital — Agency Management Platform",
+  "description": "Full-stack web design agency management platform for clients, website projects, industry templates, revenue, and maintenance subscriptions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
