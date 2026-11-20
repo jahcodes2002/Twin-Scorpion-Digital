@@ -101,20 +101,47 @@ export function resolveRateLimitConfig(
   };
 }
 
-function getHashedClientBucketKey(tier: string, req: Request): string {
-  const rawIp = (req.ip || req.socket?.remoteAddress || 'unknown').trim() || 'unknown';
+export interface RateLimitRequestLike {
+  ip?: string;
+  method?: string;
+  path?: string;
+  url?: string;
+  headers?: Record<string, string | string[] | undefined>;
+  socket?: { remoteAddress?: string };
+}
+
+export interface RateLimitDecision {
+  allowed: boolean;
+  headers: Record<string, string>;
+  retryAfterSeconds?: number;
+  event?: RateLimitSafeEvent;
+}
+
+function resolveClientIp(req: RateLimitRequestLike): string {
+  if (typeof req.ip === 'string' && req.ip.trim()) {
+    return req.ip.trim();
+  }
+  const forwarded = req.headers?.['x-forwarded-for'];
+  const forwardedStr = Array.isArray(forwarded) ? forwarded[0] : forwarded;
+  if (typeof forwardedStr === 'string' && forwardedStr.trim()) {
+    const firstHop = forwardedStr.split(',')[0]?.trim();
+    if (firstHop) return firstHop;
+  }
+  const realIp = req.headers?.['x-real-ip'];
+  const realIpStr = Array.isArray(realIp) ? realIp[0] : realIp;
+  if (typeof realIpStr === 'string' && realIpStr.trim()) {
+    return realIpStr.trim();
+  }
+  return (req.socket?.remoteAddress || 'unknown').trim() || 'unknown';
+}
+
+function getHashedClientBucketKey(tier: string, req: RateLimitRequestLike): string {
+  const rawIp = resolveClientIp(req);
   // Hash client IP + tier so no raw IPs, tokens, or PII are retained in memory or diagnostics.
   return createHash('sha256').update(`${tier}:${rawIp}`).digest('hex');
 }
 
-/**
- * Creates a fixed-window, in-memory Express rate limiter middleware.
- *
- * Deployment note: Because this store resides in process memory, each Cloud Run
- * container instance tracks limits independently and resets on container cold starts.
- * Multi-instance global enforcement requires a shared external store (e.g., Redis/Memorystore).
- */
-export function createRateLimiterMiddleware(options: {
+export function createRateLimiterEngine(options: {
   config: RateLimitTierConfig;
   now?: () => number;
   maxBuckets?: number;
@@ -135,7 +162,7 @@ export function createRateLimiterMiddleware(options: {
     lastSweepAt = currentTime;
   }
 
-  return function rateLimitMiddleware(req: Request, res: Response, next: NextFunction) {
+  return function evaluateRateLimit(req: RateLimitRequestLike): RateLimitDecision {
     const currentTime = getNow();
 
     if (currentTime - lastSweepAt >= config.windowMs || buckets.size >= maxBuckets) {
@@ -165,26 +192,70 @@ export function createRateLimiterMiddleware(options: {
     const resetAfterSeconds = Math.max(1, Math.ceil((entry.resetAtMs - currentTime) / 1000));
     const windowSeconds = Math.max(1, Math.ceil(config.windowMs / 1000));
 
-    res.setHeader('RateLimit-Policy', `${config.max};w=${windowSeconds}`);
-    res.setHeader('RateLimit-Limit', String(config.max));
-    res.setHeader('RateLimit-Remaining', String(remaining));
-    res.setHeader('RateLimit-Reset', String(resetAfterSeconds));
+    const headers: Record<string, string> = {
+      'RateLimit-Policy': `${config.max};w=${windowSeconds}`,
+      'RateLimit-Limit': String(config.max),
+      'RateLimit-Remaining': String(remaining),
+      'RateLimit-Reset': String(resetAfterSeconds),
+    };
 
     if (entry.count > config.max) {
       const retryAfterSeconds = resetAfterSeconds;
-      res.setHeader('Retry-After', String(retryAfterSeconds));
+      headers['Retry-After'] = String(retryAfterSeconds);
 
-      options.onLimitExceeded?.({
+      const safePath =
+        req.path || (typeof req.url === 'string' ? req.url.split('?')[0] : '/api/admin/session');
+      const event: RateLimitSafeEvent = {
         tier: config.tier,
-        method: req.method,
-        path: req.path,
+        method: req.method || 'GET',
+        path: safePath || '/',
         retryAfterSeconds,
-      });
+      };
 
+      options.onLimitExceeded?.(event);
+
+      return {
+        allowed: false,
+        headers,
+        retryAfterSeconds,
+        event,
+      };
+    }
+
+    return {
+      allowed: true,
+      headers,
+    };
+  };
+}
+
+/**
+ * Creates a fixed-window, in-memory Express rate limiter middleware.
+ *
+ * Deployment note: Because this store resides in process memory, each serverless/container
+ * instance tracks limits independently and resets on cold starts.
+ * Multi-instance global enforcement requires a shared external store (e.g., Redis/Memorystore).
+ */
+export function createRateLimiterMiddleware(options: {
+  config: RateLimitTierConfig;
+  now?: () => number;
+  maxBuckets?: number;
+  onLimitExceeded?: (event: RateLimitSafeEvent) => void;
+}) {
+  const evaluate = createRateLimiterEngine(options);
+
+  return function rateLimitMiddleware(req: Request, res: Response, next: NextFunction) {
+    const decision = evaluate(req);
+    for (const [headerName, headerValue] of Object.entries(decision.headers)) {
+      res.setHeader(headerName, headerValue);
+    }
+
+    if (!decision.allowed) {
+      const retryAfterSeconds = decision.retryAfterSeconds ?? 1;
       res.status(429).json({
         error: 'Too many requests',
         code: 'RATE_LIMIT_EXCEEDED',
-        tier: config.tier,
+        tier: options.config.tier,
         message: `Too many requests. Please wait ${retryAfterSeconds} second${retryAfterSeconds === 1 ? '' : 's'} before trying again.`,
         retryAfterSeconds,
       });

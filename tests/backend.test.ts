@@ -4,8 +4,14 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { createAdminSessionHandler } from '../api/admin/session.ts';
 import { createApp, type AdminClientDb, type ServerErrorSafeEvent } from '../server.ts';
-import { verifyAdminAuthorization } from '../server/firebaseAdmin.ts';
+import {
+  AuthTokenError,
+  FirebaseConfigError,
+  parseServiceAccountFromEnv,
+  verifyAdminAuthorization,
+} from '../server/firebaseAdmin.ts';
 import { resolveRateLimitConfig, type RateLimitSafeEvent } from '../server/rateLimiter.ts';
 import {
   buildAuthorizedBackendHeaders,
@@ -1406,4 +1412,278 @@ describe('Express JSON Error Handling & Brand Metadata Suite', () => {
     assert.equal(/\bfirebase\s+deploy\b/i.test(workflowYaml), false);
   });
 });
+
+describe('Vercel Serverless /api/admin/session & Config Suite', () => {
+  let server: http.Server;
+  let baseUrl = '';
+  let currentTimeMs = 1_750_000_000_000;
+  let simulateConfigError = false;
+
+  before(async () => {
+    const mockFetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/documents/admins/uid_vercel_partner')) {
+        return new Response(
+          JSON.stringify({
+            name: 'projects/divine-bliss-5bcxw/databases/ai-studio-ad68904e-8043-4116-bccb-d07e1fede38f/documents/admins/uid_vercel_partner',
+            fields: {
+              uid: { stringValue: 'uid_vercel_partner' },
+              role: { stringValue: 'admin' },
+              active: { booleanValue: true },
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ error: { code: 404 } }), { status: 404 });
+    }) as typeof fetch;
+
+    const handler = createAdminSessionHandler({
+      now: () => currentTimeMs,
+      rateLimit: {
+        adminSession: { windowMs: 60_000, max: 20 },
+      },
+      verifyToken: async (authHeader) => {
+        if (simulateConfigError) {
+          throw new FirebaseConfigError('Invalid FIREBASE_SERVICE_ACCOUNT_JSON configuration.');
+        }
+        if (!authHeader || !authHeader.startsWith('Bearer ')) {
+          throw new AuthTokenError('Missing Bearer authorization token');
+        }
+        const token = authHeader.slice('Bearer '.length).trim();
+        if (token === 'vercel-primary-admin') {
+          return fakeToken({
+            uid: 'uid_primary',
+            email: 'edegraffenreid10@gmail.com',
+            email_verified: true,
+          });
+        }
+        if (token === 'vercel-secondary-admin') {
+          return fakeToken({
+            uid: 'uid_vercel_partner',
+            email: 'partner@twinscorpiondigital.com',
+            email_verified: true,
+          });
+        }
+        if (token === 'vercel-unverified-admin') {
+          return fakeToken({
+            uid: 'uid_unverified',
+            email: 'edegraffenreid10@gmail.com',
+            email_verified: false,
+          });
+        }
+        if (token === 'vercel-outsider') {
+          return fakeToken({
+            uid: 'uid_outsider',
+            email: 'outsider@example.com',
+            email_verified: true,
+          });
+        }
+        throw new AuthTokenError('Unauthorized: invalid Firebase ID token');
+      },
+      verifyAdmin: (decoded, rawIdToken) =>
+        verifyAdminAuthorization(decoded, rawIdToken, {
+          fetchFn: mockFetch,
+          projectId: 'divine-bliss-5bcxw',
+          firestoreDatabaseId: 'ai-studio-ad68904e-8043-4116-bccb-d07e1fede38f',
+        }),
+    });
+
+    server = http.createServer((req, res) => {
+      void handler(req, res);
+    });
+
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', () => {
+        const addr = server.address() as { port: number };
+        baseUrl = `http://127.0.0.1:${addr.port}`;
+        resolve();
+      });
+    });
+  });
+
+  after(async () => {
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+    });
+  });
+
+  it('enforces 401, 403, 405, 500 config errors, and 200 authorized JSON on Vercel api/admin/session', async () => {
+    // 405 for non-GET
+    const postRes = await fetch(`${baseUrl}/api/admin/session`, { method: 'POST' });
+    assert.equal(postRes.status, 405);
+    assert.equal(postRes.headers.get('allow'), 'GET');
+    assert.equal(postRes.headers.get('cache-control'), 'no-store');
+    assert.equal(postRes.headers.get('x-content-type-options'), 'nosniff');
+
+    // 401 for missing and invalid tokens
+    const missingRes = await fetch(`${baseUrl}/api/admin/session`);
+    assert.equal(missingRes.status, 401);
+    const missingBody = (await missingRes.json()) as { authorized: boolean; valid: boolean };
+    assert.equal(missingBody.authorized, false);
+    assert.equal(missingBody.valid, false);
+
+    const invalidRes = await fetch(`${baseUrl}/api/admin/session`, {
+      headers: { Authorization: 'Bearer forged.jwt' },
+    });
+    assert.equal(invalidRes.status, 401);
+
+    // 403 for unverified email and non-admin users
+    for (const token of ['vercel-unverified-admin', 'vercel-outsider']) {
+      const forbiddenRes = await fetch(`${baseUrl}/api/admin/session`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(forbiddenRes.status, 403);
+      const body = (await forbiddenRes.json()) as { authorized: boolean };
+      assert.equal(body.authorized, false);
+    }
+
+    // 200 with exact schema for primary bootstrapped admin (via frontend helper too)
+    const primarySession = await requestAdminBackendSession({
+      endpoint: `${baseUrl}/api/admin/session`,
+      getHeaders: () =>
+        buildAuthorizedBackendHeaders({
+          authStateReady: async () => {},
+          currentUser: { getIdToken: async () => 'vercel-primary-admin' },
+        }),
+    });
+    assert.equal(primarySession.authorized, true);
+    assert.equal(primarySession.status, 200);
+    assert.equal(primarySession.uid, 'uid_primary');
+    assert.equal(primarySession.email, 'edegraffenreid10@gmail.com');
+    assert.equal(primarySession.source, 'bootstrapped');
+
+    // 200 for active secondary admin via Option A Firestore REST
+    const secondaryRes = await fetch(`${baseUrl}/api/admin/session`, {
+      headers: { Authorization: 'Bearer vercel-secondary-admin' },
+    });
+    assert.equal(secondaryRes.status, 200);
+    assert.equal(secondaryRes.headers.get('cache-control'), 'no-store');
+    const secondaryBody = (await secondaryRes.json()) as {
+      authorized: boolean;
+      uid: string;
+      email: string;
+      source: string;
+    };
+    assert.deepEqual(secondaryBody, {
+      authorized: true,
+      uid: 'uid_vercel_partner',
+      email: 'partner@twinscorpiondigital.com',
+      source: 'firestore-rest-admin',
+    });
+
+    // 500 safe JSON when Firebase Admin server configuration is invalid
+    simulateConfigError = true;
+    try {
+      const cfgErrRes = await fetch(`${baseUrl}/api/admin/session`, {
+        headers: { Authorization: 'Bearer vercel-primary-admin' },
+      });
+      assert.equal(cfgErrRes.status, 500);
+      const raw = await cfgErrRes.text();
+      assert.equal(raw.includes('FIREBASE_SERVICE_ACCOUNT_JSON'), false);
+      const cfgBody = JSON.parse(raw) as {
+        authorized: boolean;
+        valid: boolean;
+        code: string;
+        message: string;
+      };
+      assert.deepEqual(cfgBody, {
+        authorized: false,
+        valid: false,
+        code: 'SERVER_CONFIG_ERROR',
+        message: 'Server authentication configuration error.',
+      });
+    } finally {
+      simulateConfigError = false;
+    }
+  });
+
+  it('parses Firebase service account env vars safely and rejects malformed or partial configs', () => {
+    assert.equal(parseServiceAccountFromEnv({}), null);
+
+    const parsedJson = parseServiceAccountFromEnv({
+      FIREBASE_SERVICE_ACCOUNT_JSON: JSON.stringify({
+        project_id: 'divine-bliss-5bcxw',
+        client_email: 'admin@divine-bliss-5bcxw.iam.gserviceaccount.com',
+        private_key: '-----BEGIN PRIVATE KEY-----\\nLINE2\\n-----END PRIVATE KEY-----',
+      }),
+    });
+    assert.equal(parsedJson?.projectId, 'divine-bliss-5bcxw');
+    assert.equal(parsedJson?.clientEmail, 'admin@divine-bliss-5bcxw.iam.gserviceaccount.com');
+    assert.equal(
+      parsedJson?.privateKey,
+      '-----BEGIN PRIVATE KEY-----\nLINE2\n-----END PRIVATE KEY-----'
+    );
+
+    const parsedSplit = parseServiceAccountFromEnv({
+      FIREBASE_PROJECT_ID: 'divine-bliss-5bcxw',
+      FIREBASE_CLIENT_EMAIL: 'admin@divine-bliss-5bcxw.iam.gserviceaccount.com',
+      FIREBASE_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----\\nABC\\n-----END PRIVATE KEY-----',
+    });
+    assert.equal(parsedSplit?.clientEmail, 'admin@divine-bliss-5bcxw.iam.gserviceaccount.com');
+    assert.equal(parsedSplit?.privateKey.includes('\nABC\n'), true);
+
+    assert.throws(
+      () =>
+        parseServiceAccountFromEnv({
+          FIREBASE_SERVICE_ACCOUNT_JSON: '{not-valid-json-secret-value}',
+        }),
+      (err: unknown) =>
+        err instanceof FirebaseConfigError && !err.message.includes('not-valid-json-secret-value')
+    );
+
+    assert.throws(
+      () =>
+        parseServiceAccountFromEnv({
+          FIREBASE_CLIENT_EMAIL: 'admin@example.com',
+        }),
+      FirebaseConfigError
+    );
+  });
+
+  it('configures vercel.json so /api/* is never rewritten to index.html and bundles firebase-applet-config.json', () => {
+    const vercelConfig = JSON.parse(fs.readFileSync(path.resolve('vercel.json'), 'utf8')) as {
+      outputDirectory?: string;
+      functions?: Record<string, { includeFiles?: string }>;
+      rewrites?: Array<{ source: string; destination: string }>;
+    };
+
+    assert.equal(vercelConfig.outputDirectory, 'dist');
+    assert.equal(
+      vercelConfig.functions?.['api/**/*.ts']?.includeFiles,
+      'firebase-applet-config.json'
+    );
+    assert.ok(Array.isArray(vercelConfig.rewrites) && vercelConfig.rewrites.length >= 2);
+
+    const spaRewrite = vercelConfig.rewrites.find((r) => r.destination === '/index.html');
+    assert.ok(spaRewrite, 'Missing SPA fallback rewrite to /index.html');
+
+    const spaRegex = new RegExp(`^${spaRewrite.source}$`);
+    assert.equal(spaRegex.test('/api'), false, 'SPA rewrite must not match /api');
+    assert.equal(
+      spaRegex.test('/api/admin/session'),
+      false,
+      'SPA rewrite must not match /api/admin/session'
+    );
+    assert.equal(
+      spaRegex.test('/api/validate/client'),
+      false,
+      'SPA rewrite must not match /api/validate/client'
+    );
+    assert.equal(spaRegex.test('/'), true, 'SPA rewrite should match /');
+    assert.equal(spaRegex.test('/clients'), true, 'SPA rewrite should match /clients');
+
+    const apiRewrite = vercelConfig.rewrites.find((r) => r.destination === '/api');
+    assert.ok(apiRewrite, 'Missing API catch-all rewrite to /api');
+    const apiRegex = new RegExp(`^${apiRewrite.source}$`);
+    assert.equal(
+      apiRegex.test('/api/admin/session'),
+      false,
+      'API catch-all rewrite must not shadow dedicated /api/admin/session function'
+    );
+    assert.equal(apiRegex.test('/api/health'), true);
+    assert.equal(apiRegex.test('/api/validate/client'), true);
+  });
+});
+
 

@@ -6,21 +6,148 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VALID_ID_REGEX } from '../src/shared/validation.ts';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const __dirname =
+  typeof import.meta !== 'undefined' && typeof import.meta.url === 'string' && import.meta.url
+    ? path.dirname(fileURLToPath(import.meta.url))
+    : process.cwd();
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'edegraffenreid10@gmail.com';
 const FIRESTORE_REST_TIMEOUT_MS = 5000;
+const REMIX_PLACEHOLDER_PROJECT_ID = 'remixed-project-id';
+
+const FIREBASE_CONFIG_ERROR_CODES = new Set([
+  'app/invalid-credential',
+  'app/no-app',
+  'app/invalid-app-name',
+  'auth/invalid-credential',
+  'auth/insufficient-permission',
+]);
+
+export class FirebaseConfigError extends Error {
+  readonly code = 'SERVER_CONFIG_ERROR';
+
+  constructor(message = 'Server authentication configuration error.') {
+    super(message);
+    this.name = 'FirebaseConfigError';
+  }
+}
+
+export class AuthTokenError extends Error {
+  readonly code = 'INVALID_AUTH_TOKEN';
+
+  constructor(message = 'Unauthorized: invalid Firebase ID token') {
+    super(message);
+    this.name = 'AuthTokenError';
+  }
+}
 
 interface FirebaseAppletConfig {
   projectId: string;
   firestoreDatabaseId?: string;
 }
 
-function loadAppletConfig(): FirebaseAppletConfig {
-  const configPath = path.resolve(__dirname, '..', 'firebase-applet-config.json');
-  const raw = fs.readFileSync(configPath, 'utf-8');
-  return JSON.parse(raw) as FirebaseAppletConfig;
+export interface ParsedServiceAccount {
+  projectId?: string;
+  clientEmail: string;
+  privateKey: string;
+}
+
+function normalizePrivateKey(rawKey: string): string {
+  return rawKey.replace(/\\n/g, '\n').trim();
+}
+
+export function parseServiceAccountFromEnv(
+  env: NodeJS.ProcessEnv = process.env
+): ParsedServiceAccount | null {
+  const saJson = env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
+  if (saJson) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(saJson);
+    } catch {
+      throw new FirebaseConfigError('Invalid FIREBASE_SERVICE_ACCOUNT_JSON configuration.');
+    }
+
+    if (!isPlainObject(parsed)) {
+      throw new FirebaseConfigError('Invalid FIREBASE_SERVICE_ACCOUNT_JSON configuration.');
+    }
+
+    const clientEmail =
+      typeof parsed.client_email === 'string'
+        ? parsed.client_email.trim()
+        : typeof parsed.clientEmail === 'string'
+        ? parsed.clientEmail.trim()
+        : '';
+    const rawPrivateKey =
+      typeof parsed.private_key === 'string'
+        ? parsed.private_key
+        : typeof parsed.privateKey === 'string'
+        ? parsed.privateKey
+        : '';
+    const projectId =
+      typeof parsed.project_id === 'string'
+        ? parsed.project_id.trim()
+        : typeof parsed.projectId === 'string'
+        ? parsed.projectId.trim()
+        : undefined;
+
+    const privateKey = normalizePrivateKey(rawPrivateKey);
+    if (!clientEmail || !privateKey) {
+      throw new FirebaseConfigError(
+        'FIREBASE_SERVICE_ACCOUNT_JSON is missing required service account fields.'
+      );
+    }
+
+    return { projectId, clientEmail, privateKey };
+  }
+
+  const clientEmail = env.FIREBASE_CLIENT_EMAIL?.trim() || '';
+  const rawPrivateKey = env.FIREBASE_PRIVATE_KEY?.trim() || '';
+  if (clientEmail || rawPrivateKey) {
+    if (!clientEmail || !rawPrivateKey) {
+      throw new FirebaseConfigError(
+        'Incomplete Firebase service account environment configuration.'
+      );
+    }
+    return {
+      projectId: env.FIREBASE_PROJECT_ID?.trim() || undefined,
+      clientEmail,
+      privateKey: normalizePrivateKey(rawPrivateKey),
+    };
+  }
+
+  return null;
+}
+
+function loadAppletConfig(): Partial<FirebaseAppletConfig> {
+  const candidates = [
+    path.resolve(__dirname, '..', 'firebase-applet-config.json'),
+    path.resolve(__dirname, '..', '..', 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+  ];
+
+  for (const configPath of candidates) {
+    if (!fs.existsSync(configPath)) continue;
+    let parsed: unknown;
+    try {
+      const raw = fs.readFileSync(configPath, 'utf-8');
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new FirebaseConfigError('Invalid firebase-applet-config.json configuration.');
+    }
+    if (!isPlainObject(parsed)) {
+      throw new FirebaseConfigError('Invalid firebase-applet-config.json configuration.');
+    }
+    return {
+      projectId: typeof parsed.projectId === 'string' ? parsed.projectId.trim() : undefined,
+      firestoreDatabaseId:
+        typeof parsed.firestoreDatabaseId === 'string'
+          ? parsed.firestoreDatabaseId.trim()
+          : undefined,
+    };
+  }
+
+  return {};
 }
 
 let cachedApp: App | null = null;
@@ -33,25 +160,47 @@ export function getFirebaseAdminContext(): {
   hasServiceAccount: boolean;
 } {
   const config = loadAppletConfig();
-  const projectId = process.env.FIREBASE_PROJECT_ID?.trim() || config.projectId;
-  const firestoreDatabaseId = config.firestoreDatabaseId || '(default)';
+  const serviceAccount = parseServiceAccountFromEnv(process.env);
+
+  const projectId =
+    process.env.FIREBASE_PROJECT_ID?.trim() ||
+    serviceAccount?.projectId ||
+    config.projectId ||
+    '';
+  const firestoreDatabaseId =
+    process.env.FIRESTORE_DATABASE_ID?.trim() ||
+    process.env.FIREBASE_DATABASE_ID?.trim() ||
+    config.firestoreDatabaseId ||
+    '(default)';
+
+  if (!projectId || projectId === REMIX_PLACEHOLDER_PROJECT_ID) {
+    throw new FirebaseConfigError('Firebase project ID is not configured.');
+  }
 
   if (!cachedApp) {
     if (getApps().length > 0) {
       cachedApp = getApps()[0]!;
-      cachedHasServiceAccount = Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim());
-    } else {
-      const saJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim();
-      if (saJson) {
-        const parsed = JSON.parse(saJson) as Record<string, string>;
+      cachedHasServiceAccount = Boolean(serviceAccount);
+    } else if (serviceAccount) {
+      try {
         cachedApp = initializeApp({
-          credential: cert(parsed),
-          projectId: parsed.project_id || projectId,
+          credential: cert({
+            projectId: serviceAccount.projectId || projectId,
+            clientEmail: serviceAccount.clientEmail,
+            privateKey: serviceAccount.privateKey,
+          }),
+          projectId: serviceAccount.projectId || projectId,
         });
         cachedHasServiceAccount = true;
-      } else {
+      } catch {
+        throw new FirebaseConfigError('Failed to initialize Firebase Admin credentials.');
+      }
+    } else {
+      try {
         cachedApp = initializeApp({ projectId });
         cachedHasServiceAccount = false;
+      } catch {
+        throw new FirebaseConfigError('Failed to initialize Firebase Admin application.');
       }
     }
   }
@@ -72,11 +221,11 @@ export function getAdminFirestore(): Firestore | null {
 
 export function extractBearerToken(authorizationHeader: string | undefined): string {
   if (!authorizationHeader || !authorizationHeader.startsWith('Bearer ')) {
-    throw new Error('Missing Bearer authorization token');
+    throw new AuthTokenError('Missing Bearer authorization token');
   }
   const idToken = authorizationHeader.slice('Bearer '.length).trim();
   if (!idToken) {
-    throw new Error('Empty Bearer authorization token');
+    throw new AuthTokenError('Empty Bearer authorization token');
   }
   return idToken;
 }
@@ -88,7 +237,21 @@ export async function verifyBearerIdToken(
   const { app, hasServiceAccount } = getFirebaseAdminContext();
   // When a service account is configured, checkRevoked verifies revocation status with Firebase Auth backend.
   // Without a service account, verifyIdToken validates signature, issuer, audience, and expiry via Google public x509 certs.
-  return getAuth(app).verifyIdToken(idToken, hasServiceAccount);
+  try {
+    return await getAuth(app).verifyIdToken(idToken, hasServiceAccount);
+  } catch (err) {
+    if (err instanceof FirebaseConfigError || err instanceof AuthTokenError) {
+      throw err;
+    }
+    const firebaseCode =
+      err && typeof err === 'object' && 'code' in err && typeof err.code === 'string'
+        ? err.code
+        : '';
+    if (FIREBASE_CONFIG_ERROR_CODES.has(firebaseCode)) {
+      throw new FirebaseConfigError('Server authentication configuration error.');
+    }
+    throw new AuthTokenError('Unauthorized: invalid Firebase ID token');
+  }
 }
 
 export type AdminVerificationSource =

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import {
+  FirebaseConfigError,
   getAdminFirestore,
   getFirebaseAdminContext,
   verifyAdminAuthorization,
@@ -370,6 +371,15 @@ export function createApp(deps: ServerDeps = {}) {
     try {
       decoded = await verifyToken(req.headers.authorization);
     } catch (err) {
+      if (err instanceof FirebaseConfigError) {
+        res.status(500).json({
+          authorized: false,
+          valid: false,
+          code: err.code,
+          message: 'Server authentication configuration error.',
+        });
+        return;
+      }
       res.status(401).json({
         authorized: false,
         valid: false,
@@ -391,7 +401,16 @@ export function createApp(deps: ServerDeps = {}) {
     let adminResult: AdminVerificationResult;
     try {
       adminResult = await verifyAdmin(decoded, rawIdToken);
-    } catch {
+    } catch (err) {
+      if (err instanceof FirebaseConfigError) {
+        res.status(500).json({
+          authorized: false,
+          valid: false,
+          code: err.code,
+          message: 'Server authentication configuration error.',
+        });
+        return;
+      }
       res.status(403).json({
         authorized: false,
         valid: false,
@@ -433,6 +452,7 @@ export function createApp(deps: ServerDeps = {}) {
     adminSessionLimiter,
     requireAuthorizedAdmin,
     (req: AuthenticatedRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
       res.json({
         authorized: true,
         uid: req.firebaseUser?.uid,
